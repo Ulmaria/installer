@@ -96,5 +96,11 @@ open(path, "w").write(text)
 EOF
 
 mkdir -p out
+# Keep the live system on the USB instead of copying it into RAM, so PCs with little memory
+# have it free for the install (the USB stays plugged in until the install is done).
+grep -rl 'archisobasedir=' "$PROFILE"/{efiboot,grub,syslinux} 2>/dev/null |
+  xargs -r sed -i '/archisobasedir=/ s/$/ copytoram=n/'
+grep -rh 'copytoram=n' "$PROFILE"/{efiboot,grub,syslinux} 2>/dev/null | head -3
+
 mkarchiso -v -w "$WORK/build" -o out "$PROFILE"
 ls -lh out/

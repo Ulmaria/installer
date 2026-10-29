@@ -45,6 +45,7 @@ as_user() { arch-chroot "$MNT" runuser -u "$USERNAME" -- "$@"; }
 
 cleanup() {
   rm -f "$MNT/etc/sudoers.d/99-installer" 2>/dev/null || true
+  swapoff "$MNT/swapfile" 2>/dev/null || true
   umount -R "$MNT" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -170,6 +171,18 @@ done
 progress 36 "Configuring the system"
 
 genfstab -U "$MNT" >> "$MNT/etc/fstab"
+
+# PCs with little RAM: add a 4 GB swap file. Compiling the desktop (Quickshell) can need more
+# memory than ~4 GB PCs have, and it helps everyday use too. Used right away for the install.
+mem_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
+if (( mem_kb < 6 * 1024 * 1024 )); then
+  progress 37 "Adding swap space"
+  fallocate -l 4G "$MNT/swapfile"
+  chmod 600 "$MNT/swapfile"
+  mkswap "$MNT/swapfile"
+  swapon "$MNT/swapfile"
+  echo "/swapfile none swap defaults 0 0" >> "$MNT/etc/fstab"
+fi
 
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$MNT/etc/localtime"
 in_target hwclock --systohc || true

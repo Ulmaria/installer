@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts the installer app (installed under /opt/ulmaria-installer on the live system).
+# Its own messages (e.g. the measured frame rate) go to /tmp/ulmaria-installer.log.
+exec python3 /opt/ulmaria-installer/app/main.py "$@" >>/tmp/ulmaria-installer.log 2>&1

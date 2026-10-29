@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# ARM test VM: disk images, downloads and runtime files
+test-arm/*.qcow2
+test-arm/cache/
+test-arm/run/
+test-arm/logs/
+
+# x86_64 ISO build output
+iso-x86_64/out/

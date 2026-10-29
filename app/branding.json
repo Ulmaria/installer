@@ -1,0 +1,9 @@
+{
+  "name": "Ulmaria",
+  "tagline": "Arch Linux, ready for work and security research.",
+  "features": [
+    {"icon": "dashboard", "text": "Hyprland with the end4-pC desktop"},
+    {"icon": "deployed_code", "text": "Arch Linux base with pacman and the AUR"},
+    {"icon": "bolt", "text": "Tuned for a fast boot"}
+  ]
+}

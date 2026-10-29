@@ -1,0 +1,8 @@
+# Live session: logging in on the first screen starts Hyprland, which opens the installer.
+if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = /dev/tty1 ]; then
+    if command -v start-hyprland >/dev/null; then
+        exec start-hyprland
+    else
+        exec Hyprland
+    fi
+fi

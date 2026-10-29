@@ -34,14 +34,23 @@ ARCH=$(uname -m)
 DESKTOP_DOTS=https://github.com/end-4/dots-hyprland.git
 DESKTOP_SHELL=https://github.com/pctrade/end4-pC.git
 
-progress() { echo "::progress $1 ${*:2}"; }
+STEP="Starting"
+TARGET_CMD=""
+progress() { STEP="${*:2}"; echo "::progress $1 ${*:2}"; }
 fail() { echo "::error $*"; exit 1; }
-trap 'fail "Step failed at line $LINENO: $BASH_COMMAND"' ERR
+# Name the step and the real command: for commands run in the new system $BASH_COMMAND
+# is only the arch-chroot wrapper line.
+on_error() {
+  local cmd=$1
+  [[ $cmd == *'arch-chroot "$MNT"'* && -n $TARGET_CMD ]] && cmd=$TARGET_CMD
+  fail "Step \"$STEP\" failed: $cmd"
+}
+trap 'on_error "$BASH_COMMAND"' ERR
 
 # Run a command inside the new system.
-in_target() { arch-chroot "$MNT" "$@"; }
+in_target() { TARGET_CMD="$*"; arch-chroot "$MNT" "$@"; }
 # Run a command inside the new system as the new user.
-as_user() { arch-chroot "$MNT" runuser -u "$USERNAME" -- "$@"; }
+as_user() { TARGET_CMD="$*"; arch-chroot "$MNT" runuser -u "$USERNAME" -- "$@"; }
 
 cleanup() {
   rm -f "$MNT/etc/sudoers.d/99-installer" 2>/dev/null || true
@@ -96,21 +105,31 @@ for part in $(lsblk -lnpo PATH,TYPE "$DISK" | awk '$2=="part"{print $1}'); do
 done
 wipefs -af "$DISK"
 
+# GPT partition type GUIDs
+EFI_SYSTEM=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+BIOS_BOOT=21686148-6449-6E6F-744E-656564454649   # the bytes of "Hah!IdontNeedEFI"; GRUB lives here on BIOS PCs
+LINUX_FS=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+
 if [[ $FIRMWARE == uefi ]]; then
   # 1 GiB EFI system partition + root
-  sfdisk --wipe always --wipe-partitions always "$DISK" <<'EOF'
+  BOOT_TYPE=$EFI_SYSTEM
+  sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
 label: gpt
-size=1GiB, type=U, name="EFI"
-type=L, name="root"
+size=1GiB, type=$EFI_SYSTEM, name="EFI"
+type=$LINUX_FS, name="root"
 EOF
 else
   # 1 MiB BIOS boot partition for GRUB + root
-  sfdisk --wipe always --wipe-partitions always "$DISK" <<'EOF'
+  BOOT_TYPE=$BIOS_BOOT
+  sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
 label: gpt
-size=1MiB, type=21686148-6449-6E61-6E6F-744E65656446, name="bios"
-type=L, name="root"
+size=1MiB, type=$BIOS_BOOT, name="bios"
+type=$LINUX_FS, name="root"
 EOF
 fi
+# Check the types now rather than have GRUB fail on them later.
+[[ $(sfdisk --part-type "$DISK" 1) == "$BOOT_TYPE" ]] ||
+  fail "Partition 1 on $DISK has type $(sfdisk --part-type "$DISK" 1), expected $BOOT_TYPE."
 partprobe "$DISK" 2>/dev/null || true
 udevadm settle
 

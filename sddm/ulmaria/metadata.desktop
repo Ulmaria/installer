@@ -1,0 +1,11 @@
+[SddmGreeterTheme]
+Name=Ulmaria
+Description=Ulmaria login screen, matching the installer and the end4-pC desktop
+Type=sddm-theme
+Version=1.0
+Website=https://github.com/Ulmaria
+MainScript=Main.qml
+ConfigFile=theme.conf
+Screenshot=preview.png
+License=GPL-3.0-or-later
+QtVersion=6

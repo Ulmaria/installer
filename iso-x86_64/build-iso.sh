@@ -71,7 +71,7 @@ install -Dm644 "$INSTALLER/live/bash_profile" "$AIROOT/home/live/.bash_profile"
 
 # ---------------------------------------------------------------- installer
 mkdir -p "$AIROOT/opt/ulmaria-installer"
-cp -r "$INSTALLER/app" "$INSTALLER/engine" "$INSTALLER/live" "$AIROOT/opt/ulmaria-installer/"
+cp -r "$INSTALLER/app" "$INSTALLER/engine" "$INSTALLER/live" "$INSTALLER/sddm" "$AIROOT/opt/ulmaria-installer/"
 find "$AIROOT/opt/ulmaria-installer" -name __pycache__ -prune -exec rm -rf {} +
 install -Dm755 "$INSTALLER/live/ulmaria-installer" "$AIROOT/usr/local/bin/ulmaria-installer"
 

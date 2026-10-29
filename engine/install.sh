@@ -26,6 +26,7 @@ INSTALL_YAY=${INSTALL_YAY:-1}
 INSTALL_BLACKARCH=${INSTALL_BLACKARCH:-0}
 
 MNT=/mnt/ulmaria-target
+INSTALLER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)   # app/, engine/, sddm/ ...
 LOG=/tmp/ulmaria-install.log   # copied to /var/log on the new system at the end
 exec > >(tee -a "$LOG") 2>&1
 ARCH=$(uname -m)
@@ -324,6 +325,18 @@ if [[ $INSTALL_DESKTOP == 1 ]]; then
   # which shows a "Your config has errors" banner on every login. Clamp it to 4.
   sed -i 's/render_power = 10\b/render_power = 4/' "$MNT/home/$USERNAME/.config/hypr/hyprland/general.lua" || true
   in_target systemctl enable sddm
+
+  # The Ulmaria login screen (an SDDM theme matching the installer and end4-pC),
+  # with illogical-impulse's cursor.
+  mkdir -p "$MNT/usr/share/sddm/themes" "$MNT/etc/sddm.conf.d"
+  rm -rf "$MNT/usr/share/sddm/themes/ulmaria"
+  cp -r "$INSTALLER_DIR/sddm/ulmaria" "$MNT/usr/share/sddm/themes/ulmaria"
+  cat > "$MNT/etc/sddm.conf.d/10-ulmaria.conf" <<'EOF'
+[Theme]
+Current=ulmaria
+CursorTheme=Bibata-Modern-Classic
+CursorSize=24
+EOF
 
   progress 91 "Installing the end4-pC shell"
   as_user mkdir -p "/home/$USERNAME/.config/quickshell"

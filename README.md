@@ -13,6 +13,8 @@ and installs Arch Linux with GRUB, systemd, linux-lts, Hyprland and the end4-pC 
 | `app/branding.json` | Distro name, tagline and welcome-page features |
 | `engine/install.sh` | Does the actual install (partition, pacstrap, configure, GRUB, desktop). Run as root by the app |
 | `live/` | The live session: Hyprland config that opens the installer, auto-login, launcher |
+| `sddm/ulmaria/` | The login screen: an SDDM theme in the same style, installed and enabled by the engine |
+| `sddm/preview.py` | Preview the login screen on a Mac without SDDM (`--shots DIR` for screenshots) |
 | `iso-x86_64/build-iso.sh` | Builds the real x86_64 ISO with archiso (needs an x86_64 Arch machine) |
 | `test-arm/` | ARM test build for Apple Silicon Macs: builds and drives a QEMU VM |
 

@@ -73,6 +73,13 @@ install -Dm644 "$INSTALLER/live/bash_profile" "$AIROOT/home/live/.bash_profile"
 mkdir -p "$AIROOT/opt/ulmaria-installer"
 cp -r "$INSTALLER/app" "$INSTALLER/engine" "$INSTALLER/live" "$INSTALLER/sddm" "$AIROOT/opt/ulmaria-installer/"
 find "$AIROOT/opt/ulmaria-installer" -name __pycache__ -prune -exec rm -rf {} +
+# Prebuilt desktop packages (build-desktop-packages.sh), so installs don't compile anything.
+if [[ -f desktop-packages/DOTS_COMMIT ]]; then
+  cp -r desktop-packages "$AIROOT/opt/ulmaria-installer/desktop-packages"
+  echo "Including $(ls desktop-packages/*.pkg.tar.zst | wc -l) prebuilt desktop packages"
+else
+  echo "No prebuilt desktop packages: installs from this ISO will compile the desktop"
+fi
 install -Dm755 "$INSTALLER/live/ulmaria-installer" "$AIROOT/usr/local/bin/ulmaria-installer"
 
 # ownership and modes inside the image

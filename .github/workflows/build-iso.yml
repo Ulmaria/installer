@@ -10,7 +10,7 @@ permissions:
 jobs:
   iso:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     container:
       image: archlinux:latest
       options: --privileged   # mkarchiso needs to mount filesystems
@@ -21,6 +21,11 @@ jobs:
           pacman -Syu --noconfirm --needed archiso git python github-cli
 
       - uses: actions/checkout@v4
+
+      # Compile the desktop (Quickshell, MicroTeX, AUR packages) once here, so installs from
+      # this ISO don't compile anything on the user's PC.
+      - name: Prebuild the desktop packages
+        run: ./iso-x86_64/build-desktop-packages.sh
 
       - name: Build the ISO
         run: |
@@ -40,4 +45,4 @@ jobs:
           gh release create "$tag" iso-x86_64/out/*.iso iso-x86_64/out/SHA256SUMS \
             --prerelease --target "$GITHUB_SHA" \
             --title "Ulmaria x86_64 ISO $(date +%Y-%m-%d) (${GITHUB_SHA::7})" \
-            --notes "Test build of the Ulmaria installer ISO from ${GITHUB_SHA::7}. Boots on BIOS and UEFI PCs."
+            --notes "Test build of the Ulmaria installer ISO from ${GITHUB_SHA::7}. Boots on BIOS and UEFI PCs. The desktop is prebuilt (illogical-impulse $(cut -c1-7 iso-x86_64/desktop-packages/DOTS_COMMIT)), so installing compiles nothing."

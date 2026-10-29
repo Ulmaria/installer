@@ -14,3 +14,6 @@ test-arm/logs/
 
 # x86_64 ISO build output
 iso-x86_64/out/
+
+# Prebuilt desktop packages (made in CI by build-desktop-packages.sh)
+iso-x86_64/desktop-packages/

@@ -313,19 +313,50 @@ fi
 if [[ $INSTALL_DESKTOP == 1 ]]; then
   progress 55 "Downloading the desktop"
   DOTS_DIR=/home/$USERNAME/.local/share/dots-hyprland
-  as_user git clone --depth 1 "$DESKTOP_DOTS" "$DOTS_DIR"
+  # ISOs built by the workflow carry the desktop's packages prebuilt (no compiling here),
+  # made from a known illogical-impulse commit: use the dotfiles from that same commit.
+  PREBUILT=$INSTALLER_DIR/desktop-packages
+  SETUP_FLAGS="-f -s --skip-backup --skip-plasmaintg"
+  if [[ -f $PREBUILT/DOTS_COMMIT ]]; then
+    DOTS_COMMIT=$(<"$PREBUILT/DOTS_COMMIT")
+    as_user bash -c "git init -q '$DOTS_DIR' && cd '$DOTS_DIR' && git remote add origin '$DESKTOP_DOTS' &&
+                     git fetch -q --depth 1 origin '$DOTS_COMMIT' && git checkout -q -B main FETCH_HEAD"
+  else
+    as_user git clone --depth 1 "$DESKTOP_DOTS" "$DOTS_DIR"
+  fi
+
+  if [[ -f $PREBUILT/DOTS_COMMIT ]]; then
+    progress 57 "Installing the desktop"
+    mkdir -p "$MNT/var/cache/ulmaria-desktop"
+    cp "$PREBUILT"/*.pkg.tar.zst "$MNT/var/cache/ulmaria-desktop/"
+    installed=0
+    for attempt in 1 2; do
+      in_target pacman -Syu --noconfirm || true
+      if in_target bash -c 'pacman -U --noconfirm --needed /var/cache/ulmaria-desktop/*.pkg.tar.zst'; then
+        installed=1
+        break
+      fi
+    done
+    rm -rf "$MNT/var/cache/ulmaria-desktop"
+    if [[ $installed == 1 ]]; then
+      SETUP_FLAGS+=" --skip-alldeps"   # everything it would build is installed already
+      progress 80 "Setting up the desktop"
+    else
+      echo "Prebuilt desktop packages did not install; building them instead."
+    fi
+  fi
 
   # illogical-impulse's own installer. In -f mode a failed command asks
   # "Repeat/Exit/Ignore" on stdin, so feed it "e" to exit instead of looping.
   # dbus-run-session gives it the session bus its gsettings calls need.
-  progress 57 "Installing the desktop (this is the longest step)"
+  [[ $SETUP_FLAGS == *--skip-alldeps* ]] || progress 57 "Installing the desktop (this is the longest step)"
   total=$(find "$MNT$DOTS_DIR/sdata/dist-arch" -maxdepth 1 -name 'illogical-impulse-*' -type d | wc -l)
   # The package lists from pacstrap go stale while the desktop builds (a mirror replaces a
   # package and the old file 404s), so refresh them first, and retry once on failure:
   # the illogical-impulse setup is safe to re-run.
   for attempt in 1 2; do
     in_target pacman -Syu --noconfirm || true
-    if as_user bash -c "cd '$DOTS_DIR' && yes e | dbus-run-session -- ./setup install -f -s --skip-backup --skip-plasmaintg" 2>&1 | {
+    if as_user bash -c "cd '$DOTS_DIR' && yes e | dbus-run-session -- ./setup install $SETUP_FLAGS" 2>&1 | {
       # Each package group is named twice in the output ("Next command" and "finished"),
       # so count each name once: progress 57-90%.
       declare -A seen=()

@@ -1,8 +1,12 @@
 # Live session: logging in on the first screen starts Hyprland, which opens the installer.
 if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = /dev/tty1 ]; then
-    if command -v start-hyprland >/dev/null; then
-        exec start-hyprland
-    else
-        exec Hyprland
+    if command -v start-hyprland >/dev/null; then hyprland=start-hyprland; else hyprland=Hyprland; fi
+    started=$(date +%s)
+    $hyprland
+    # Hyprland quitting within seconds usually means the graphics chip is too old for it
+    # (e.g. Intel GMA on old PCs): try again with software rendering.
+    if [ $(( $(date +%s) - started )) -lt 20 ]; then
+        echo "Hyprland could not start with this graphics chip; retrying with software rendering..."
+        LIBGL_ALWAYS_SOFTWARE=1 $hyprland
     fi
 fi

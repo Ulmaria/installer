@@ -47,9 +47,10 @@ def key_event(names, down):
 
 
 def press(*names):
-    qmp({"execute": "input-send-event", "arguments": {"events": key_event(names, True)}})
-    time.sleep(0.03)
-    qmp({"execute": "input-send-event", "arguments": {"events": key_event(reversed(names), False)}})
+    # Press and release in one request: sent separately, a busy VM could see the key held past
+    # the compositor's repeat delay and type it twice.
+    events = key_event(names, True) + key_event(reversed(names), False)
+    qmp({"execute": "input-send-event", "arguments": {"events": events}})
     time.sleep(0.03)
 
 

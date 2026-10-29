@@ -366,6 +366,10 @@ EOF
 
 -- Added by the Ulmaria installer: keyboard layout
 hl.config({ input = { kb_layout = "$KEYBOARD" } })
+
+-- Added by the Ulmaria installer: draw the pointer in software. With hardware cursors,
+-- older graphics chips hide the pointer until the mouse moves.
+hl.config({ cursor = { no_hardware_cursors = 1 } })
 EOF
   as_user bash -c "cat >> '$HYPR_CUSTOM/keybinds.lua'" <<'EOF'
 

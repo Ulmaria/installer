@@ -11,6 +11,9 @@ hl.config({
     decoration = { rounding = 0 },
     input = { kb_layout = "us", numlock_by_default = true },
     misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
+    -- Draw the pointer in software: with hardware cursors, older graphics chips (and the
+    -- software-rendering fallback) hide the pointer until the mouse moves.
+    cursor = { no_hardware_cursors = 1 },
 })
 
 hl.on("hyprland.start", function ()

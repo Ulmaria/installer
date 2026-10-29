@@ -27,7 +27,7 @@ home=/home/$BUILDER
 dots=$home/dots-hyprland
 rm -rf "$dots"
 sudo -u "$BUILDER" git clone --depth 1 "$DOTS_REPO" "$dots"
-commit=$(git -C "$dots" rev-parse HEAD)
+commit=$(sudo -u "$BUILDER" git -C "$dots" rev-parse HEAD)   # as the owner: git refuses root here
 echo "illogical-impulse at $commit"
 
 # Dependencies step only. In -f mode a failed command waits for "Repeat/Exit/Ignore" on stdin;

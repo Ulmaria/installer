@@ -73,7 +73,7 @@ def main():
             if not tpm and "WARN  Secure Boot is off" not in report:
                 problems.append("expected Secure Boot to be left off on a VM without a TPM chip")
         # Context for whoever reads the logs after a failure.
-        vm.sendline(f"echo '{PASSWORD}' | sudo -S -p '' sh -c 'cat /proc/cmdline; systemctl --failed --no-pager; "
+        vm.sendline(f"echo '{PASSWORD}' | sudo -S -p '' sh -c 'cat /proc/cmdline; sbctl verify; systemctl --failed --no-pager; "
                     "journalctl -b -p warning --no-pager | tail -n 150'; echo DIAG''_DONE")
         vm.expect("DIAG_DONE", timeout=120)
         vm.sendline(f"echo '{PASSWORD}' | sudo -S -p '' poweroff")

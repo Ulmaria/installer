@@ -79,9 +79,10 @@ Bluetooth is installed, but the radio stays off until you switch it on
 
 ## 7. Input isolation
 
-`ydotool` is installed by the desktop but its daemon is **not** started: it lets any program
-running as you type and click in every window. Without it the on-screen keyboard does not
-work. To switch it on anyway: `systemctl --user enable --now ydotool`.
+`ydotool` is installed by the desktop but its daemon is switched off (masked): it lets any
+program running as you type and click in every window. Without it the on-screen keyboard does
+not work. To switch it on anyway:
+`sudo systemctl --global unmask ydotool && systemctl --user enable --now ydotool`.
 
 The `i2c-dev` module is loaded so the desktop can set the brightness of external monitors.
 

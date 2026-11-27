@@ -28,8 +28,8 @@ root_source=$(findmnt -no SOURCE / | sed 's/\[.*//')
 if [[ $ENCRYPTED == 1 ]]; then
   check "the system is on an encrypted (LUKS) volume" \
     bash -c "lsblk -sno TYPE '$root_source' | grep -qx crypt"
-  luks_part=$(lsblk -lsno PATH,FSTYPE "$root_source" | awk '$2=="crypto_LUKS"{print $1; exit}')
-  check "the volume is LUKS2" bash -c "cryptsetup luksDump '$luks_part' | grep -q '^Version: *2'"
+  luks_part=$(cryptsetup status "$root_source" 2>/dev/null | awk '$1=="device:"{print $2}')
+  check "the volume is LUKS2" cryptsetup isLuks --type luks2 "$luks_part"
   if swapon --noheadings --show=NAME | grep -q .; then
     check "swap is inside the encrypted volume" \
       bash -c "swapon --noheadings --show=NAME | grep -qx /swap/swapfile"
@@ -50,7 +50,9 @@ if [[ $ARCH == x86_64 ]]; then
 fi
 if [[ $SECUREBOOT_KEYS == 1 ]]; then
   check "Secure Boot signing keys exist" test -d /var/lib/sbctl/keys
-  check "GRUB and the kernels are signed" bash -c "! sbctl verify 2>&1 | grep -q '✗'"
+  # (GRUB also leaves unsigned working copies of itself under /boot/grub; those are never started.)
+  check "GRUB and the kernels are signed" \
+    bash -c "v=\$(sbctl verify 2>&1); grep -q '✓.*/boot/vmlinuz' <<<\"\$v\" && ! grep '✗' <<<\"\$v\" | grep -q '/boot/EFI/\|/boot/vmlinuz'"
   secure_boot=$(od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
   if [[ $SECUREBOOT_ENROLLED == 1 ]]; then
     check "Secure Boot is on, with this computer's own keys" test "$secure_boot" = 1
@@ -130,8 +132,10 @@ check "crashed programs leave no memory dumps" \
 check "risky kernel modules can't load (dccp)" bash -c "! modprobe dccp 2>/dev/null"
 
 section "7. Input isolation"
-check "no keystroke-injection daemon (ydotool) is enabled" \
-  bash -c "! ls /etc/systemd/user/*.wants/ydotool.service /home/*/.config/systemd/user/*.wants/ydotool.service 2>/dev/null | grep -q ."
+if [[ -e /usr/lib/systemd/user/ydotool.service ]]; then
+  check "the keystroke-injection daemon (ydotool) is switched off" \
+    bash -c "[[ \$(readlink /etc/systemd/user/ydotool.service) == /dev/null ]]"
+fi
 check "ydotool is not running" bash -c "! pgrep -x ydotoold"
 
 section "8. Network privacy"

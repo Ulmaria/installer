@@ -550,8 +550,11 @@ if [[ $INSTALL_DESKTOP == 1 ]]; then
   done
 
   # Its systemd steps are skipped in a chroot (no running systemd), so do them here.
-  # ydotool is left off on purpose: its daemon lets any program you run type and click as
-  # you, in every window. SECURITY.md says what needs it and how to switch it on.
+  # ydotool is switched off on purpose (illogical-impulse's setup enables it): its daemon lets
+  # any program you run type and click as you, in every window. SECURITY.md says what needs
+  # it and how to switch it back on.
+  rm -f "$MNT"/etc/systemd/user/*.wants/ydotool.service "$MNT/home/$USERNAME"/.config/systemd/user/*.wants/ydotool.service
+  in_target systemctl --global mask ydotool.service
   echo i2c-dev > "$MNT/etc/modules-load.d/i2c-dev.conf"   # brightness of external monitors
 
   # illogical-impulse sets decoration.shadow.render_power = 10, but Hyprland only accepts 1-4,

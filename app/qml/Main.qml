@@ -37,7 +37,7 @@ Window {
     property int demoPage: -1
     onDemoPageChanged: {
         if (demoPage === 3) Store.disk = ""
-        if (demoPage === 4) { Store.fullName = "Alex Example"; Store.username = "alex"; Store.hostname = "alex-pc"; Store.password = "Correct-Horse-9" }
+        if (demoPage === 4) { Store.fullName = "Alex Example"; Store.username = "alex"; Store.hostname = "ulmaria"; Store.password = "Correct-Horse-9" }
         if (demoPage === 6) {
             Store.disk = backend.disks[0].path
             Store.diskLabel = backend.disks[0].model + " (" + backend.disks[0].sizeText + ", " + backend.disks[0].path + ")"

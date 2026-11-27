@@ -27,7 +27,7 @@ Page {
         ListView {
             id: list
             width: parent.width
-            height: parent.height - y - rescan.height - parent.spacing
+            height: parent.height - y - rescan.height - encrypt.height - 2 * parent.spacing
             spacing: 12
             clip: true
             model: backend.disks
@@ -130,6 +130,16 @@ Page {
                 font.family: Theme.font
                 font.pixelSize: 16
             }
+        }
+
+        ToggleCard {
+            id: encrypt
+            width: parent.width
+            icon: "encrypted"
+            title: "Encrypt the disk"
+            description: "Nobody can read your files without your password, even with the disk in their hands. You type your account password each time the computer starts."
+            checked: Store.encrypt
+            onToggled: (on) => Store.encrypt = on
         }
 
         PillButton {

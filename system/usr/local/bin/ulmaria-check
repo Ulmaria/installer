@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Checks that this computer's security and privacy protections are in place and working.
+#
+#   sudo ulmaria-check
+#
+# Every check runs even if an earlier one fails, so one run shows everything that is wrong.
+# Exit status: 0 if nothing failed, 1 otherwise. The installer's automated tests run this
+# on a freshly installed system.
+[[ $EUID -eq 0 ]] || { echo "Run as root: sudo ulmaria-check"; exit 2; }
+
+ARCH=$(uname -m) FIRMWARE=bios ENCRYPTED=0 DESKTOP=0 SECUREBOOT_KEYS=0 SECUREBOOT_ENROLLED=0
+# shellcheck source=/dev/null
+[[ -r /etc/ulmaria/install.conf ]] && source /etc/ulmaria/install.conf
+
+passed=0 failed=0 warned=0
+pass() { echo "PASS  $*"; passed=$((passed + 1)); }
+fail() { echo "FAIL  $*"; failed=$((failed + 1)); }
+warn() { echo "WARN  $*"; warned=$((warned + 1)); }
+section() { echo; echo "== $* =="; }
+# check "<what is being checked>" <command...>: passes if the command succeeds.
+check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+sysctl_is() { [[ $(sysctl -n "$1" 2>/dev/null) == "$2" ]]; }
+cmdline_has() { grep -qw -- "$1" /proc/cmdline; }
+installed() { pacman -Qq "$1" >/dev/null 2>&1; }
+
+section "1. Disk encryption"
+root_source=$(findmnt -no SOURCE / | sed 's/\[.*//')
+if [[ $ENCRYPTED == 1 ]]; then
+  check "the system is on an encrypted (LUKS) volume" \
+    bash -c "lsblk -sno TYPE '$root_source' | grep -qx crypt"
+  luks_part=$(lsblk -sno PATH,FSTYPE "$root_source" | awk '$2=="crypto_LUKS"{print $1; exit}')
+  check "the volume is LUKS2" bash -c "cryptsetup luksDump '$luks_part' | grep -q '^Version: *2'"
+  if swapon --noheadings --show=NAME | grep -q .; then
+    check "swap is inside the encrypted volume" \
+      bash -c "swapon --noheadings --show=NAME | grep -qx /swap/swapfile"
+  fi
+else
+  warn "this system was installed without disk encryption"
+fi
+check "the filesystem is btrfs" bash -c "[[ \$(findmnt -no FSTYPE /) == btrfs ]]"
+
+section "2. Boot protection"
+check "GRUB entries can't be edited without a password" grep -q '^password_pbkdf2 ' /boot/grub/grub.cfg
+check "starting the system needs no GRUB password" grep -q -- '--unrestricted' /boot/grub/grub.cfg
+check "/boot is readable by root only" bash -c "[[ \$(stat -c %a /boot) == 700 ]]"
+check "the default kernel is the running one or linux-lts" \
+  bash -c "[[ '$ARCH' != x86_64 ]] || uname -r | grep -q lts"
+if [[ $ARCH == x86_64 ]]; then
+  check "a second kernel is installed as a fallback" test -f /boot/vmlinuz-linux -a -f /boot/vmlinuz-linux-lts
+fi
+if [[ $SECUREBOOT_KEYS == 1 ]]; then
+  check "Secure Boot signing keys exist" test -d /var/lib/sbctl/keys
+  check "GRUB and the kernels are signed" bash -c "! sbctl verify 2>&1 | grep -q '✗'"
+  secure_boot=$(od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
+  if [[ $SECUREBOOT_ENROLLED == 1 ]]; then
+    check "Secure Boot is on, with this computer's own keys" test "$secure_boot" = 1
+  elif [[ $secure_boot == 1 ]]; then
+    pass "Secure Boot is on"
+  else
+    warn "Secure Boot is off: the keys are ready but not enrolled (see SECURITY.md)"
+  fi
+elif [[ $FIRMWARE == bios ]]; then
+  warn "this PC starts in BIOS mode, which has no Secure Boot"
+fi
+
+section "3. Software sources"
+check "pinned versions are recorded" test -s /etc/ulmaria/pins.env
+check "pacman requires signed packages" \
+  bash -c "pacman-conf SigLevel | grep -qx PackageRequired"
+check "no repository skips signature checks" \
+  bash -c "for r in \$(pacman-conf --repo-list); do pacman-conf --repo \"\$r\" SigLevel | grep -qx PackageRequired || exit 1; done"
+check "the installer's temporary sudo rule is gone" test ! -e /etc/sudoers.d/99-installer
+check "root has no password login" bash -c "passwd -S root | awk '{exit \$2!=\"L\"}'"
+
+section "4. Firewall"
+check "the firewall service is running" systemctl is-active nftables.service
+check "incoming connections are dropped by default" \
+  bash -c "nft list chain inet ulmaria input | grep -q 'policy drop'"
+check "forwarding is dropped by default" \
+  bash -c "nft list chain inet ulmaria forward | grep -q 'policy drop'"
+check "nothing listens on the network (except getting an address)" \
+  bash -c "! ss -Htuln | awk '{print \$5}' | grep -vE '^(127\.|\[::1\]|.*%lo:)|:(68|546)\$' | grep -q ."
+if [[ -f /etc/bluetooth/main.conf ]]; then
+  check "Bluetooth stays off until switched on" grep -q '^AutoEnable=false' /etc/bluetooth/main.conf
+fi
+
+section "5. App confinement"
+if installed apparmor; then
+  check "AppArmor is enabled in the kernel" bash -c "[[ \$(cat /sys/module/apparmor/parameters/enabled) == Y ]]"
+  check "the AppArmor service loaded its profiles" systemctl is-active apparmor.service
+  check "AppArmor profiles are loaded" bash -c "[[ \$(wc -l < /sys/kernel/security/apparmor/profiles) -gt 0 ]]"
+else
+  warn "AppArmor is not installed"
+fi
+if installed flatpak; then
+  check "sandboxed apps (Flatpak) are available" command -v flatpak
+  check "the app sandbox tool (bubblewrap) is installed" command -v bwrap
+  flatpak remotes --system 2>/dev/null | grep -q flathub && pass "Flathub is set up" ||
+    warn "Flathub is not set up (flatpak remote-add flathub https://dl.flathub.org/repo/flathub.flatpakrepo)"
+else
+  warn "Flatpak is not installed"
+fi
+
+section "6. Kernel hardening"
+while read -r key value; do
+  check "sysctl $key = $value" sysctl_is "$key" "$value"
+done <<'EOF'
+kernel.kptr_restrict 2
+kernel.dmesg_restrict 1
+kernel.yama.ptrace_scope 1
+kernel.kexec_load_disabled 1
+kernel.unprivileged_bpf_disabled 1
+net.core.bpf_jit_harden 2
+kernel.sysrq 0
+fs.suid_dumpable 0
+fs.protected_fifos 2
+fs.protected_regular 2
+net.ipv4.conf.all.rp_filter 1
+net.ipv4.conf.all.accept_redirects 0
+net.ipv4.conf.all.send_redirects 0
+net.ipv6.conf.all.accept_redirects 0
+net.ipv4.tcp_syncookies 1
+net.ipv6.conf.default.use_tempaddr 2
+EOF
+for param in slab_nomerge init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 randomize_kstack_offset=on; do
+  check "kernel started with $param" cmdline_has "$param"
+done
+check "crashed programs leave no memory dumps" \
+  bash -c "[[ \$(sysctl -n kernel.core_pattern) == '|/bin/false' ]]"
+check "risky kernel modules can't load (dccp)" bash -c "! modprobe dccp 2>/dev/null"
+
+section "7. Input isolation"
+check "no keystroke-injection daemon (ydotool) is enabled" \
+  bash -c "! ls /etc/systemd/user/*.wants/ydotool.service /home/*/.config/systemd/user/*.wants/ydotool.service 2>/dev/null | grep -q ."
+check "ydotool is not running" bash -c "! pgrep -x ydotoold"
+
+section "8. Network privacy"
+nm_config=$(NetworkManager --print-config 2>/dev/null)
+nm_has() { grep -qxF -- "$1" <<<"$nm_config"; }
+check "random hardware address while scanning for Wi-Fi" nm_has "wifi.scan-rand-mac-address=yes"
+check "a different hardware address on every Wi-Fi network" nm_has "wifi.cloned-mac-address=stable"
+check "a different hardware address on every wired network" nm_has "ethernet.cloned-mac-address=stable"
+check "the computer's name is not sent to the network" nm_has "ipv4.dhcp-send-hostname-v2=0"
+check "no periodic connectivity check" nm_has "enabled=false"
+check "NetworkManager is running" systemctl is-active NetworkManager.service
+check "the DNS service is running" systemctl is-active systemd-resolved.service
+check "DNS lookups go through systemd-resolved" \
+  bash -c "[[ \$(readlink /etc/resolv.conf) == /run/systemd/resolve/stub-resolv.conf ]]"
+check "DNS is encrypted (DNS over TLS)" bash -c "resolvectl dnsovertls | grep -q 'Global: yes'"
+check "DNS servers are the configured ones (Quad9)" bash -c "resolvectl dns | grep -q '^Global:.*9\.9\.9\.9'"
+check "no name broadcasts on the local network (LLMNR, mDNS)" \
+  bash -c "resolvectl llmnr | grep -q 'Global: no' && resolvectl mdns | grep -q 'Global: no'"
+
+section "9. Desktop"
+if [[ $DESKTOP == 1 ]]; then
+  for home in /home/*; do
+    shell=$home/.config/quickshell/end4-pC
+    [[ -d $shell ]] || continue
+    check "$home: no public IP lookup" bash -c "! grep -rq 'api\.ipify\.org' '$shell/services'"
+    check "$home: no automatic lyrics lookup" grep -q 'Ulmaria: no automatic lyrics lookup' "$shell/services/LyricsService.qml"
+    check "$home: no location agent at login" \
+      bash -c "! grep -E '^\s*hl\.exec_cmd.*geoclue' '$home/.config/hypr/hyprland/execs.lua'"
+    check "$home: desktop update counter and weather location are off" \
+      python3 -c "import json,sys; c=json.load(open('$home/.config/illogical-impulse/config.json')); sys.exit(not (c['updates']['enableCheck'] is False and c['bar']['weather']['enableGPS'] is False))"
+    check "$home: the shell is the pinned version" \
+      bash -c "source /etc/ulmaria/pins.env; [[ \$(git -c safe.directory='*' -C '$shell' rev-parse HEAD) == \"\$SHELL_COMMIT\" ]]"
+  done
+  check "the login screen is enabled" systemctl is-enabled sddm.service
+else
+  echo "(no desktop installed)"
+fi
+
+section "10. Updates and recovery"
+if installed snapper; then
+  check "snapshots are configured for the system" test -f /etc/snapper/configs/root
+  check "a snapshot is taken around every update (snap-pac)" installed snap-pac
+  check "at least one snapshot exists" bash -c "snapper --no-dbus -c root list | grep -q 'Fresh install'"
+  check "old snapshots are cleaned up" systemctl is-enabled snapper-cleanup.timer
+  check "the kernels are backed up into snapshots" bash -c "ls /.bootbackup/vmlinuz-* /.bootbackup/Image 2>/dev/null | grep -q ."
+else
+  warn "snapper is not installed: no snapshots"
+fi
+installed arch-audit && pass "the vulnerability checker (arch-audit) is installed" ||
+  warn "arch-audit is not installed"
+check "the daily update check is enabled for every user" \
+  test -L /etc/systemd/user/timers.target.wants/ulmaria-updates.timer
+check "the clock is kept right (needed to verify signatures)" systemctl is-enabled systemd-timesyncd.service
+
+section "System health"
+failed_units=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
+if [[ -z ${failed_units// } ]]; then pass "no system service has failed"; else fail "failed services: $failed_units"; fi
+
+echo
+echo "RESULT: $passed passed, $failed failed, $warned warnings"
+(( failed == 0 ))

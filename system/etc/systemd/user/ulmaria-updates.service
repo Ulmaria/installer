@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for updates and known vulnerabilities
+ConditionUser=!@system
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ulmaria-updates

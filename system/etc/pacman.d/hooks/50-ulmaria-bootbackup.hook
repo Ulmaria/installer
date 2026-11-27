@@ -1,0 +1,15 @@
+# /boot is its own partition, so snapshots of the system don't include the kernels.
+# Keep a copy inside the system before every kernel update, so a snapshot always holds
+# the kernels that match its modules.
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Operation = Remove
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Backing up /boot...
+When = PreTransaction
+Depends = rsync
+Exec = /usr/bin/rsync -a --delete --exclude=/EFI --exclude=/grub /boot/ /.bootbackup/

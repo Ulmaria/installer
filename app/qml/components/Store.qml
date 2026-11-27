@@ -11,8 +11,10 @@ QtObject {
     property string diskLabel: ""
     property string fullName: ""
     property string username: ""
-    property string hostname: ""
+    // Not derived from your name: networks you join could otherwise see it.
+    property string hostname: "ulmaria"
     property string password: ""
+    property bool encrypt: true
     property bool yay: true
     property bool blackarch: false
     property bool confirmedErase: false
@@ -24,7 +26,7 @@ QtObject {
         return {
             locale: locale, keyboard: keyboard, timezone: timezone, disk: disk,
             fullName: fullName, username: username, hostname: hostname, password: password,
-            yay: yay, blackarch: blackarch
+            encrypt: encrypt, yay: yay, blackarch: blackarch
         }
     }
 }

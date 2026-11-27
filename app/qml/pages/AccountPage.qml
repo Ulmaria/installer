@@ -4,7 +4,8 @@ import "../components"
 Page {
     id: page
     title: "Your account"
-    subtitle: "This account can administer the computer with sudo."
+    subtitle: Store.encrypt ? "This account can administer the computer. Its password also unlocks the disk."
+                           : "This account can administer the computer with sudo."
     icon: "person"
 
     // Values saved earlier count as edited, so going back to this page keeps them.
@@ -15,7 +16,7 @@ Page {
     readonly property string usernameError: backend.usernameError(user.text)
     readonly property string hostnameError: backend.hostnameError(host.text)
     readonly property string passwordError: pass.text.length === 0 ? "Choose a password."
-                                          : pass.text.length < 6 ? "Use at least 6 characters." : ""
+                                          : pass.text.length < 8 ? "Use at least 8 characters." : ""
     readonly property string confirmError: confirm.text !== pass.text ? "The passwords don't match." : ""
     readonly property int strength: {
         const p = pass.text
@@ -60,7 +61,6 @@ Page {
             text: Store.username
             error: (page.usernameEdited || text !== "") ? page.usernameError : ""
             input.onTextEdited: page.usernameEdited = true
-            onTextChanged: if (!page.hostnameEdited) host.text = text !== "" ? text + "-pc" : ""
         }
         Field {
             id: host

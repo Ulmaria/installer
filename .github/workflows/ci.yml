@@ -1,0 +1,238 @@
+name: Tests
+
+# Every push: lint, render the installer's pages, and install Ulmaria for real in VMs
+# (BIOS and UEFI, encrypted and not), then start each installed system and run
+# `ulmaria-check` on it.
+#
+# Built so a failure costs little:
+#   - every job is independent and they all run at once; one failing never stops the others
+#   - `ulmaria-check` runs all its checks and lists every failure, so one run shows all of them
+#   - the slow build (the desktop's packages, ~30 min) is cached by pins.env and never
+#     repeated until pins.env changes
+#   - after a fix, "Re-run failed jobs" (or `gh run rerun <id> --failed`) repeats only what failed
+#
+# The ISO is built on `main` and when started by hand; tick "release" to publish it.
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish the ISO as a pre-release
+        type: boolean
+        default: false
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Shell scripts (shellcheck)
+        run: |
+          shellcheck -x -S warning engine/install.sh tests/*.sh iso-x86_64/*.sh live/*.sh tools/*.sh \
+            system/usr/local/bin/ulmaria-check system/usr/local/bin/ulmaria-updates \
+            system/usr/local/bin/ulmaria-grub-unrestricted
+      - name: Python
+        if: ${{ !cancelled() }}
+        run: python3 -m py_compile app/*.py tests/*.py test-arm/*.py sddm/*.py
+      - name: Firewall rules
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -y -qq nftables >/dev/null
+          sudo nft -c -f system/etc/nftables.conf
+      - name: Pinned versions are complete
+        if: ${{ !cancelled() }}
+        run: |
+          source pins.env
+          for commit in "$DOTS_COMMIT" "$SHELL_COMMIT" "$YAY_BIN_COMMIT"; do
+            [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id: $commit"; exit 1; }
+          done
+          [[ $BLACKARCH_STRAP_SHA256 =~ ^[0-9a-f]{64}$ ]]
+      - name: Desktop privacy patches still apply to the pinned shell
+        if: ${{ !cancelled() }}
+        run: |
+          source pins.env
+          git init -q /tmp/shell && cd /tmp/shell
+          git fetch -q --depth 1 https://github.com/pctrade/end4-pC.git "$SHELL_COMMIT"
+          git checkout -q FETCH_HEAD
+          grep -q 'command: \["curl", "-fsS", "--max-time", "5", "https://api.ipify.org"\]' services/Network.qml
+          grep -q '^ *function restartLyrics() {$' services/LyricsService.qml
+      - name: BlackArch setup script is the reviewed one
+        if: ${{ !cancelled() }}
+        run: |
+          source pins.env
+          curl -fsSL https://blackarch.org/strap.sh | sha256sum | grep -q "^$BLACKARCH_STRAP_SHA256 "
+
+  ui:
+    name: Installer pages render
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Render every page
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 >/dev/null
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q PySide6-Essentials
+          MOCK_TICK_MS=5 /tmp/venv/bin/python app/main.py --mock --screenshots shots 2>&1 | tee ui.log
+          ls -l shots
+          [[ $(ls shots/*.png | wc -l) -eq 9 ]]
+          ! grep -E 'qml.*(Error|is not a type|is not defined|Cannot assign)' ui.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: installer-pages
+          path: shots/
+          retention-days: 7
+
+  desktop-packages:
+    name: Desktop packages (cached)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed git zstd tar
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: iso-x86_64/desktop-packages
+          key: desktop-packages-${{ hashFiles('pins.env', 'iso-x86_64/build-desktop-packages.sh') }}
+      # Compiles Quickshell, MicroTeX and the AUR packages once, so installs compile nothing.
+      - name: Build (only when pins.env changed)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ./iso-x86_64/build-desktop-packages.sh
+      - name: Verify
+        run: |
+          cd iso-x86_64/desktop-packages
+          sha256sum -c --quiet SHA256SUMS
+          ls -lh
+
+  install:
+    name: Install ${{ matrix.firmware }}, ${{ matrix.encrypt == 1 && 'encrypted' || 'not encrypted' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware: [uefi, bios]
+        encrypt: [1, 0]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up QEMU with KVM
+        run: tests/setup-runner.sh
+      - name: Arch cloud image (cached weekly)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tests/cache
+          key: arch-cloudimg-${{ env.week }}
+      - name: Install in a VM
+        run: tests/install-in-vm.sh ${{ matrix.firmware }} ${{ matrix.encrypt }} 0
+      - name: Start the installed system and run ulmaria-check
+        run: tests/boot-and-check.py ${{ matrix.firmware }} ${{ matrix.encrypt }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-${{ matrix.firmware }}-encrypt${{ matrix.encrypt }}
+          path: tests/work/logs/
+          retention-days: 7
+
+  install-desktop:
+    name: Install with the desktop (uefi, encrypted)
+    needs: desktop-packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up QEMU with KVM
+        run: tests/setup-runner.sh
+      - name: Arch cloud image (cached weekly)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tests/cache
+          key: arch-cloudimg-${{ env.week }}
+      - name: Prebuilt desktop packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: iso-x86_64/desktop-packages
+          key: desktop-packages-${{ hashFiles('pins.env', 'iso-x86_64/build-desktop-packages.sh') }}
+          fail-on-cache-miss: true
+      - name: Install in a VM
+        run: tests/install-in-vm.sh uefi 1 1
+      - name: Start the installed system and run ulmaria-check
+        run: tests/boot-and-check.py uefi 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-desktop
+          path: tests/work/logs/
+          retention-days: 7
+
+  iso:
+    name: Build the ISO
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: desktop-packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write   # to publish the ISO as a release
+    container:
+      image: archlinux:latest
+      options: --privileged   # mkarchiso needs to mount filesystems
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed archiso git python github-cli gnupg zstd tar
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Prebuilt desktop packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: iso-x86_64/desktop-packages
+          key: desktop-packages-${{ hashFiles('pins.env', 'iso-x86_64/build-desktop-packages.sh') }}
+          fail-on-cache-miss: true
+      - name: Build the ISO
+        run: |
+          WORK=/tmp/archiso-work ./iso-x86_64/build-iso.sh
+          cd iso-x86_64/out
+          sha256sum *.iso > SHA256SUMS
+          ls -lh
+      # With the ISO_SIGNING_KEY secret set (tools/make-signing-key.sh), the checksum list is
+      # signed, so a download can be verified against signing-key.asc from this repository.
+      - name: Sign the checksums
+        env:
+          ISO_SIGNING_KEY: ${{ secrets.ISO_SIGNING_KEY }}
+        run: |
+          cd iso-x86_64/out
+          if [[ -z $ISO_SIGNING_KEY ]]; then
+            echo "::warning::ISO_SIGNING_KEY is not set: this ISO is not signed (see tools/make-signing-key.sh)"
+            exit 0
+          fi
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          gpg --batch --import <<<"$ISO_SIGNING_KEY"
+          gpg --batch --yes --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
+          gpg --verify SHA256SUMS.asc SHA256SUMS
+          rm -rf "$GNUPGHOME"
+      # GitHub's free plan only stores 500 MB of artifacts for private repositories, and the ISO
+      # is larger, so it is published as a pre-release instead (release files don't count).
+      - name: Publish as a pre-release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          tag="iso-$(date +%Y.%m.%d)-${GITHUB_SHA::7}"
+          gh release create "$tag" iso-x86_64/out/*.iso iso-x86_64/out/SHA256SUMS* \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Ulmaria x86_64 ISO $(date +%Y-%m-%d) (${GITHUB_SHA::7})" \
+            --notes "Test build of the Ulmaria installer ISO from ${GITHUB_SHA::7}. Boots on BIOS and UEFI PCs. The desktop is prebuilt (illogical-impulse $(cut -c1-7 iso-x86_64/desktop-packages/DOTS_COMMIT)), so installing compiles nothing."

@@ -15,7 +15,7 @@ pacman-key --populate archlinuxarm
 for attempt in 1 2 3 4 5; do
   "${PACMAN[@]}" -Syu --needed \
     hyprland kitty mesa python pyside6 qt6-declarative qt6-wayland qt6-svg \
-    arch-install-scripts dosfstools e2fsprogs util-linux grub efibootmgr \
+    arch-install-scripts dosfstools e2fsprogs btrfs-progs cryptsetup rsync util-linux grub efibootmgr \
     curl git sudo ttf-dejavu && break
   [[ $attempt -eq 5 ]] && exit 1
   echo "download failed, retrying ($attempt)"; sleep 10

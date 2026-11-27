@@ -15,6 +15,7 @@ Page {
         { icon: "keyboard", label: "Keyboard", value: Store.keyboardName },
         { icon: "schedule", label: "Time zone", value: Store.timezone.replace(/_/g, " ") },
         { icon: "hard_drive", label: "Disk", value: Store.diskLabel },
+        { icon: "encrypted", label: "Encryption", value: Store.encrypt ? "On, unlocked with your account password" : "Off" },
         { icon: "person", label: "Account", value: (Store.fullName ? Store.fullName + " · " : "") + Store.username },
         { icon: "computer", label: "Computer name", value: Store.hostname },
         { icon: "widgets", label: "Extras", value: ["Hyprland + end4-pC"].concat(Store.yay ? ["yay"] : [], Store.blackarch ? ["BlackArch"] : []).join(", ") },

@@ -26,8 +26,13 @@ chmod 440 /etc/sudoers.d/90-builder
 home=/home/$BUILDER
 dots=$home/dots-hyprland
 rm -rf "$dots"
-sudo -u "$BUILDER" git clone --depth 1 "$DOTS_REPO" "$dots"
+# Exactly the commit named in pins.env; the install engine only accepts packages built from it.
+# shellcheck source=../pins.env
+source ../pins.env
+sudo -u "$BUILDER" bash -c "set -e; git init -q '$dots'; cd '$dots'; git remote add origin '$DOTS_REPO'
+                            git fetch -q --depth 1 origin '$DOTS_COMMIT'; git checkout -q -B main FETCH_HEAD"
 commit=$(sudo -u "$BUILDER" git -C "$dots" rev-parse HEAD)   # as the owner: git refuses root here
+[[ $commit == "$DOTS_COMMIT" ]] || { echo "Got $commit, expected $DOTS_COMMIT."; exit 1; }
 echo "illogical-impulse at $commit"
 
 # Dependencies step only. In -f mode a failed command waits for "Repeat/Exit/Ignore" on stdin;
@@ -40,6 +45,8 @@ mkdir -p "$OUT"
 find "$dots/sdata/dist-arch" "$home/.cache/yay" -name '*.pkg.tar.zst' ! -name '*-debug-*' \
   -exec cp -v {} "$OUT/" \;
 echo "$commit" > "$OUT/DOTS_COMMIT"
+# The install engine checks the packages against this list before installing them.
+(cd "$OUT" && sha256sum -- *.pkg.tar.zst > SHA256SUMS)
 
 count=$(find "$OUT" -name '*.pkg.tar.zst' | wc -l)
 (( count > 0 )) || { echo "No packages were built."; exit 1; }

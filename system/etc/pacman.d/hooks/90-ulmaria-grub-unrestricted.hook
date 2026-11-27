@@ -1,0 +1,12 @@
+# The GRUB menu is password-protected against editing; starting the system must stay
+# possible without it. A GRUB update replaces the script this is set in.
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Type = Package
+Target = grub
+
+[Action]
+Description = Keeping normal boots free of the GRUB password...
+When = PostTransaction
+Exec = /usr/local/bin/ulmaria-grub-unrestricted

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Tells you when updates are waiting, and when an installed package has a known
+# vulnerability that an update fixes. It only reads Arch's package lists and security
+# tracker; nothing about this computer is sent. Run by ulmaria-updates.timer.
+updates=$(checkupdates 2>/dev/null | wc -l)
+fixes=$(arch-audit --upgradable --quiet 2>/dev/null | wc -l)
+(( updates > 0 || fixes > 0 )) || exit 0
+if (( fixes > 0 )); then
+  title="Security updates available"
+  body="$fixes installed packages have known vulnerabilities fixed by an update ($updates updates in total). Run: sudo pacman -Syu"
+  urgency=critical
+else
+  title="Updates available"
+  body="$updates updates are waiting. Run: sudo pacman -Syu"
+  urgency=normal
+fi
+echo "$title: $body"
+notify-send --app-name="Ulmaria" --urgency="$urgency" --icon=system-software-update "$title" "$body" 2>/dev/null || true

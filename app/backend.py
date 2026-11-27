@@ -270,6 +270,7 @@ class Backend(QObject):
             "KEYBOARD": settings["keyboard"], "TIMEZONE": settings["timezone"],
             "DISTRO_NAME": self._branding.get("name", "Ulmaria"),
             "INSTALL_DESKTOP": "1",
+            "ENCRYPT": "1" if settings.get("encrypt", True) else "0",
             "INSTALL_YAY": "1" if settings.get("yay", True) else "0",
             "INSTALL_BLACKARCH": "1" if settings.get("blackarch", False) else "0",
         }
@@ -306,7 +307,7 @@ class Backend(QObject):
         self.finished.emit(ok, "" if ok else (self._error or f"The installer stopped (exit code {code})."))
 
     def _mock_install(self):
-        steps = [(4, "Preparing the disk"), (7, "Formatting partitions"), (10, "Installing the base system"),
+        steps = [(4, "Preparing the disk"), (6, "Encrypting the disk"), (7, "Formatting partitions"), (10, "Installing the base system"),
                  (36, "Configuring the system"), (40, "Creating your account"), (46, "Installing the GRUB bootloader"),
                  (50, "Installing the yay AUR helper"), (57, "Installing the desktop (this is the longest step)"),
                  (91, "Installing the end4-pC shell"), (96, "Finishing up"), (100, "Done")]

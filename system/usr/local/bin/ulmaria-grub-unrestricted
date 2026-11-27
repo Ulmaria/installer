@@ -1,0 +1,7 @@
+#!/bin/sh
+# Marks GRUB's Linux menu entries --unrestricted: they boot without the GRUB password,
+# which is then only needed to edit an entry or open GRUB's command line.
+f=/etc/grub.d/10_linux
+grep -q -- '--class os --unrestricted' "$f" ||
+  sed -i 's/^CLASS="--class gnu-linux --class gnu --class os"$/CLASS="--class gnu-linux --class gnu --class os --unrestricted"/' "$f"
+grep -q -- '--class os --unrestricted' "$f"

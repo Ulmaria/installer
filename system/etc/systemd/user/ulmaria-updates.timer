@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for updates and known vulnerabilities daily
+ConditionUser=!@system
+
+[Timer]
+OnStartupSec=10min
+OnUnitActiveSec=1d
+
+[Install]
+WantedBy=timers.target

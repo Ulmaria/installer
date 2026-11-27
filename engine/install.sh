@@ -6,6 +6,9 @@
 # The settings file is written by the installer app (shell-quoted, mode 600):
 #   DISK HOSTNAME USERNAME FULLNAME PASSWORD LOCALE KEYBOARD TIMEZONE
 #   DISTRO_NAME INSTALL_DESKTOP INSTALL_YAY INSTALL_BLACKARCH
+#   ENCRYPT            1 (default) encrypts the disk with LUKS2
+#   DISK_PASSPHRASE    unlocks the disk at boot (default: PASSWORD)
+#   EXTRA_KERNEL_PARAMS  added to the kernel command line (the tests use a serial console)
 #
 # Output protocol, read line by line by the app:
 #   ::progress <0-100> <message>   overall progress and the current step
@@ -24,8 +27,12 @@ FULLNAME=${FULLNAME:-}
 INSTALL_DESKTOP=${INSTALL_DESKTOP:-1}
 INSTALL_YAY=${INSTALL_YAY:-1}
 INSTALL_BLACKARCH=${INSTALL_BLACKARCH:-0}
+ENCRYPT=${ENCRYPT:-1}
+DISK_PASSPHRASE=${DISK_PASSPHRASE:-$PASSWORD}
+EXTRA_KERNEL_PARAMS=${EXTRA_KERNEL_PARAMS:-}
 
 MNT=/mnt/ulmaria-target
+CRYPT_NAME=cryptroot   # the unlocked disk appears as /dev/mapper/cryptroot
 INSTALLER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)   # app/, engine/, sddm/ ...
 LOG=/tmp/ulmaria-install.log   # copied to /var/log on the new system at the end
 exec > >(tee -a "$LOG") 2>&1
@@ -33,6 +40,11 @@ ARCH=$(uname -m)
 [[ -d /sys/firmware/efi ]] && FIRMWARE=uefi || FIRMWARE=bios
 DESKTOP_DOTS=https://github.com/end-4/dots-hyprland.git
 DESKTOP_SHELL=https://github.com/pctrade/end4-pC.git
+
+# The exact versions of everything fetched from outside Arch's signed repositories.
+# shellcheck source=../pins.env
+source "$INSTALLER_DIR/pins.env"
+: "${DOTS_COMMIT:?}" "${SHELL_COMMIT:?}" "${YAY_BIN_COMMIT:?}" "${BLACKARCH_STRAP_SHA256:?}"
 
 STEP="Starting"
 TARGET_CMD=""
@@ -51,11 +63,29 @@ trap 'on_error "$BASH_COMMAND"' ERR
 in_target() { TARGET_CMD="$*"; arch-chroot "$MNT" "$@"; }
 # Run a command inside the new system as the new user.
 as_user() { TARGET_CMD="$*"; arch-chroot "$MNT" runuser -u "$USERNAME" -- "$@"; }
+# Fetch exactly one commit of a repository, as the new user.
+fetch_commit() {   # <url> <commit> <directory in the new system>
+  as_user bash -c "set -e; rm -rf '$3'; git init -q '$3'; cd '$3'; git remote add origin '$1'
+                   git fetch -q --depth 1 origin '$2'; git checkout -q -B main FETCH_HEAD
+                   [[ \$(git rev-parse HEAD) == '$2' ]]"
+}
+# Enable services that are installed (some packages are optional on the ARM test build).
+enable_services() {
+  local unit
+  for unit in "$@"; do
+    if [[ -e $MNT/usr/lib/systemd/system/$unit ]]; then
+      in_target systemctl enable "$unit"
+    else
+      echo "Not installed, not enabled: $unit"
+    fi
+  done
+}
 
 cleanup() {
   rm -f "$MNT/etc/sudoers.d/99-installer" 2>/dev/null || true
-  swapoff "$MNT/swapfile" 2>/dev/null || true
+  swapoff "$MNT/swap/swapfile" 2>/dev/null || true
   umount -R "$MNT" 2>/dev/null || true
+  cryptsetup close "$CRYPT_NAME" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -72,11 +102,13 @@ for mounted in / /run/archiso/bootmnt; do
     fail "$DISK holds the running system; choose another disk."
 done
 case $ARCH in
-  x86_64)  KERNEL=linux-lts;     GRUB_EFI_TARGET=x86_64-efi; UCODE=(intel-ucode amd-ucode) ;;
-  aarch64) KERNEL=linux-aarch64; GRUB_EFI_TARGET=arm64-efi;  UCODE=() ;;   # Arch Linux ARM test build
+  x86_64)  KERNELS=(linux-lts linux);  GRUB_EFI_TARGET=x86_64-efi; UCODE=(intel-ucode amd-ucode) ;;
+  aarch64) KERNELS=(linux-aarch64);    GRUB_EFI_TARGET=arm64-efi;  UCODE=() ;;   # Arch Linux ARM test build
   *) fail "Unsupported CPU architecture: $ARCH" ;;
 esac
 [[ $FIRMWARE == bios && $ARCH != x86_64 ]] && fail "BIOS boot is only supported on x86_64."
+# Secure Boot signing: UEFI PCs only.
+[[ $FIRMWARE == uefi && $ARCH == x86_64 ]] && SIGN_BOOT=1 || SIGN_BOOT=0
 
 # Online if any service the install uses answers (one site being down shouldn't stop it).
 online() {
@@ -97,8 +129,9 @@ timedatectl set-ntp true 2>/dev/null || true
 #####################################################################################
 progress 4 "Preparing $DISK"
 
-# Release anything still using the disk (mounted partitions, swap).
+# Release anything still using the disk (mounted partitions, swap, an earlier attempt).
 umount -R "$MNT" 2>/dev/null || true
+cryptsetup close "$CRYPT_NAME" 2>/dev/null || true
 for part in $(lsblk -lnpo PATH,TYPE "$DISK" | awk '$2=="part"{print $1}'); do
   umount "$part" 2>/dev/null || true
   swapoff "$part" 2>/dev/null || true
@@ -110,54 +143,105 @@ EFI_SYSTEM=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 BIOS_BOOT=21686148-6449-6E6F-744E-656564454649   # the bytes of "Hah!IdontNeedEFI"; GRUB lives here on BIOS PCs
 LINUX_FS=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 
+# /boot is its own 1 GiB partition, holding GRUB, the kernels and their boot images. It stays
+# unencrypted so GRUB needs no disk password of its own; everything else can be encrypted.
 if [[ $FIRMWARE == uefi ]]; then
-  # 1 GiB EFI system partition + root
-  BOOT_TYPE=$EFI_SYSTEM
+  # The EFI system partition is /boot.
+  FIRST_TYPE=$EFI_SYSTEM
   sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
 label: gpt
-size=1GiB, type=$EFI_SYSTEM, name="EFI"
+size=1GiB, type=$EFI_SYSTEM, name="boot"
 type=$LINUX_FS, name="root"
 EOF
 else
-  # 1 MiB BIOS boot partition for GRUB + root
-  BOOT_TYPE=$BIOS_BOOT
+  # 1 MiB BIOS boot partition for GRUB, then /boot.
+  FIRST_TYPE=$BIOS_BOOT
   sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
 label: gpt
 size=1MiB, type=$BIOS_BOOT, name="bios"
+size=1GiB, type=$LINUX_FS, name="boot"
 type=$LINUX_FS, name="root"
 EOF
 fi
 # Check the types now rather than have GRUB fail on them later.
-[[ $(sfdisk --part-type "$DISK" 1) == "$BOOT_TYPE" ]] ||
-  fail "Partition 1 on $DISK has type $(sfdisk --part-type "$DISK" 1), expected $BOOT_TYPE."
+[[ $(sfdisk --part-type "$DISK" 1) == "$FIRST_TYPE" ]] ||
+  fail "Partition 1 on $DISK has type $(sfdisk --part-type "$DISK" 1), expected $FIRST_TYPE."
 partprobe "$DISK" 2>/dev/null || true
-udevadm settle
+udevadm settle 2>/dev/null || true
 
 mapfile -t PARTS < <(lsblk -lnpo PATH,TYPE "$DISK" | awk '$2=="part"{print $1}')
-[[ ${#PARTS[@]} -eq 2 ]] || fail "Expected 2 partitions on $DISK, found ${#PARTS[@]}."
-BOOT_PART=${PARTS[0]}
-ROOT_PART=${PARTS[1]}
+if [[ $FIRMWARE == uefi ]]; then
+  [[ ${#PARTS[@]} -eq 2 ]] || fail "Expected 2 partitions on $DISK, found ${#PARTS[@]}."
+  BOOT_PART=${PARTS[0]}
+  ROOT_PART=${PARTS[1]}
+else
+  [[ ${#PARTS[@]} -eq 3 ]] || fail "Expected 3 partitions on $DISK, found ${#PARTS[@]}."
+  BOOT_PART=${PARTS[1]}
+  ROOT_PART=${PARTS[2]}
+fi
+
+ROOT_DEV=$ROOT_PART
+LUKS_UUID=
+if [[ $ENCRYPT == 1 ]]; then
+  progress 6 "Encrypting the disk"
+  # The passphrase goes in on stdin only: never on a command line or in the log.
+  printf '%s' "$DISK_PASSPHRASE" | cryptsetup luksFormat --type luks2 --batch-mode --key-file - "$ROOT_PART"
+  printf '%s' "$DISK_PASSPHRASE" | cryptsetup open --key-file - "$ROOT_PART" "$CRYPT_NAME"
+  ROOT_DEV=/dev/mapper/$CRYPT_NAME
+  LUKS_UUID=$(cryptsetup luksUUID "$ROOT_PART")
+fi
 
 progress 7 "Formatting partitions"
-mkfs.ext4 -F -L root "$ROOT_PART"
+# btrfs, so the system can be snapshotted before every update. Separate subvolumes keep
+# your files, the logs, downloaded packages and swap out of those snapshots.
+mkfs.btrfs -f -L root "$ROOT_DEV"
 mkdir -p "$MNT"
-mount "$ROOT_PART" "$MNT"
+mount "$ROOT_DEV" "$MNT"
+for subvolume in @ @home @log @pkg @swap; do
+  btrfs subvolume create "$MNT/$subvolume"
+done
+umount "$MNT"
+BTRFS_OPTS=noatime,compress=zstd:1
+mount -o "$BTRFS_OPTS,subvol=@" "$ROOT_DEV" "$MNT"
+mount --mkdir -o "$BTRFS_OPTS,subvol=@home" "$ROOT_DEV" "$MNT/home"
+mount --mkdir -o "$BTRFS_OPTS,subvol=@log" "$ROOT_DEV" "$MNT/var/log"
+mount --mkdir -o "$BTRFS_OPTS,subvol=@pkg" "$ROOT_DEV" "$MNT/var/cache/pacman/pkg"
+mount --mkdir -o "noatime,subvol=@swap" "$ROOT_DEV" "$MNT/swap"
 if [[ $FIRMWARE == uefi ]]; then
-  mkfs.fat -F 32 -n EFI "$BOOT_PART"
-  mount --mkdir "$BOOT_PART" "$MNT/efi"
+  mkfs.fat -F 32 -n BOOT "$BOOT_PART"
+  # Readable by root only: it holds the GRUB password hash.
+  mount --mkdir -o umask=0077 "$BOOT_PART" "$MNT/boot"
+else
+  mkfs.ext4 -F -L boot "$BOOT_PART"
+  mount --mkdir "$BOOT_PART" "$MNT/boot"
+  chmod 700 "$MNT/boot"
 fi
 
 #####################################################################################
 progress 10 "Installing the base system"
 
 PACKAGES=(
-  base "$KERNEL" linux-firmware mkinitcpio "${UCODE[@]}"
+  base "${KERNELS[@]}" linux-firmware mkinitcpio "${UCODE[@]}"
   grub sudo networkmanager git base-devel nano vim man-db
   pipewire pipewire-pulse wireplumber rtkit bluez bluez-utils
   xdg-user-dirs
+  btrfs-progs cryptsetup nftables rsync
 )
+# Security and privacy tools. Left out with a note if a repository doesn't carry one
+# (Arch Linux ARM, used by the test build, lacks a few).
+OPTIONAL_PACKAGES=(apparmor flatpak arch-audit pacman-contrib libnotify wireguard-tools tor torsocks)
+[[ $SIGN_BOOT == 1 ]] && OPTIONAL_PACKAGES+=(sbctl)
 [[ $FIRMWARE == uefi ]] && PACKAGES+=(efibootmgr)
 [[ $INSTALL_DESKTOP == 1 ]] && PACKAGES+=(hyprland sddm kitty dbus)
+
+pacman -Sy --noconfirm >/dev/null 2>&1 || true
+for package in "${OPTIONAL_PACKAGES[@]}"; do
+  if pacman -Si "$package" >/dev/null 2>&1; then
+    PACKAGES+=("$package")
+  else
+    echo "Not available here, skipped: $package"
+  fi
+done
 
 # pacstrap prints one line per package; turn its "(n/total)" counters into progress 10-35.
 # It copies the live system's keyring, which also works on Arch Linux ARM.
@@ -193,14 +277,13 @@ genfstab -U "$MNT" >> "$MNT/etc/fstab"
 
 # PCs with little RAM: add a 4 GB swap file. Compiling the desktop (Quickshell) can need more
 # memory than ~4 GB PCs have, and it helps everyday use too. Used right away for the install.
+# It lives on the root filesystem, so on an encrypted disk swap is encrypted too.
 mem_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
 if (( mem_kb < 6 * 1024 * 1024 )); then
   progress 37 "Adding swap space"
-  fallocate -l 4G "$MNT/swapfile"
-  chmod 600 "$MNT/swapfile"
-  mkswap "$MNT/swapfile"
-  swapon "$MNT/swapfile"
-  echo "/swapfile none swap defaults 0 0" >> "$MNT/etc/fstab"
+  btrfs filesystem mkswapfile --size 4g "$MNT/swap/swapfile"
+  swapon "$MNT/swap/swapfile"
+  echo "/swap/swapfile none swap defaults 0 0" >> "$MNT/etc/fstab"
 fi
 
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$MNT/etc/localtime"
@@ -212,6 +295,7 @@ in_target locale-gen
 echo "LANG=$LOCALE" > "$MNT/etc/locale.conf"
 
 # Console keymap if one exists with the same name as the keyboard layout, else US.
+# The disk passphrase is typed with this keymap at boot.
 if find "$MNT/usr/share/kbd/keymaps" -name "$KEYBOARD.map.gz" | grep -q .; then
   echo "KEYMAP=$KEYBOARD" > "$MNT/etc/vconsole.conf"
 else
@@ -244,6 +328,23 @@ HOME_URL="https://archlinux.org/"
 LOGO=archlinux-logo
 EOF
 
+progress 38 "Applying security and privacy settings"
+# Firewall, kernel hardening, network privacy, encrypted DNS, update checks: the files
+# under system/ go onto the new system as they are. See system/usr/share/doc/ulmaria/SECURITY.md.
+cp -rT --preserve=mode "$INSTALLER_DIR/system" "$MNT"
+install -Dm644 "$INSTALLER_DIR/pins.env" "$MNT/etc/ulmaria/pins.env"
+
+# Bluetooth stays installed, but the radio is off until you switch it on.
+if [[ -f $MNT/etc/bluetooth/main.conf ]]; then
+  sed -i 's/^#\?AutoEnable=.*/AutoEnable=false/' "$MNT/etc/bluetooth/main.conf"
+  grep -q '^AutoEnable=false' "$MNT/etc/bluetooth/main.conf" ||
+    printf '\n[Policy]\nAutoEnable=false\n' >> "$MNT/etc/bluetooth/main.conf"
+fi
+
+enable_services NetworkManager.service bluetooth.service nftables.service apparmor.service \
+  systemd-resolved.service systemd-timesyncd.service
+in_target systemctl --global enable ulmaria-updates.timer
+
 progress 40 "Creating your account"
 in_target useradd -m -G wheel -s /bin/bash -c "$FULLNAME" "$USERNAME"
 printf '%s:%s\n' "$USERNAME" "$PASSWORD" | in_target chpasswd
@@ -251,36 +352,103 @@ in_target passwd -l root   # no root login; the user administers with sudo
 echo '%wheel ALL=(ALL:ALL) ALL' > "$MNT/etc/sudoers.d/10-wheel"
 chmod 440 "$MNT/etc/sudoers.d/10-wheel"
 
-in_target systemctl enable NetworkManager bluetooth
-
 progress 43 "Building the boot image"
+# A systemd-based boot image; sd-encrypt asks for the disk passphrase.
+HOOKS="base systemd autodetect"
+[[ ${#UCODE[@]} -gt 0 ]] && HOOKS+=" microcode"
+HOOKS+=" modconf kms keyboard sd-vconsole block"
+[[ $ENCRYPT == 1 ]] && HOOKS+=" sd-encrypt"
+HOOKS+=" filesystems fsck"
+mkdir -p "$MNT/etc/mkinitcpio.conf.d"
+echo "HOOKS=($HOOKS)" > "$MNT/etc/mkinitcpio.conf.d/ulmaria.conf"
 in_target mkinitcpio -P
 
 #####################################################################################
 progress 46 "Installing the GRUB bootloader"
 
+# Point the kernel at the root filesystem by UUID. grub-mkconfig in a chroot sometimes writes
+# the device name instead (e.g. /dev/vdb2), which changes once this is the only disk.
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT_DEV")
+KERNEL_PARAMS="root=UUID=$ROOT_UUID"
+[[ $ENCRYPT == 1 ]] && KERNEL_PARAMS+=" rd.luks.name=$LUKS_UUID=$CRYPT_NAME"
+# AppArmor on, and kernel memory hardening: zero memory when it is handed out and when it
+# is freed, keep allocation caches apart, randomize page and kernel-stack placement.
+KERNEL_PARAMS+=" lsm=landlock,lockdown,yama,integrity,apparmor,bpf"
+KERNEL_PARAMS+=" slab_nomerge init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 randomize_kstack_offset=on"
+[[ $ARCH == x86_64 ]] && KERNEL_PARAMS+=" vsyscall=none"
+[[ -n $EXTRA_KERNEL_PARAMS ]] && KERNEL_PARAMS+=" $EXTRA_KERNEL_PARAMS"
+
 sed -i \
   -e 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' \
   -e 's/^#\?GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/' \
   -e "s/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR=\"$DISTRO_NAME\"/" \
+  -e "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"$KERNEL_PARAMS\"|" \
+  -e '/^#\?GRUB_DISABLE_SUBMENU=/d' -e '/^#\?GRUB_TOP_LEVEL=/d' \
   "$MNT/etc/default/grub"
-# Point the kernel at the root filesystem by UUID. grub-mkconfig in a chroot sometimes writes
-# the device name instead (e.g. /dev/vdb2), which changes once this is the only disk.
-ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
-sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"root=UUID=$ROOT_UUID\"|" "$MNT/etc/default/grub"
+# Every kernel gets its own menu line (hold Shift or press Esc at power-on to see the menu):
+# linux-lts starts by default, and the second kernel is there if an update breaks the first.
+echo 'GRUB_DISABLE_SUBMENU=y' >> "$MNT/etc/default/grub"
+[[ $ARCH == x86_64 ]] && echo 'GRUB_TOP_LEVEL="/boot/vmlinuz-linux-lts"' >> "$MNT/etc/default/grub"
 # GRUB doesn't pair Arch Linux ARM's kernel (/boot/Image) with its initramfs, so name it.
 if [[ $ARCH == aarch64 ]]; then
   echo 'GRUB_EARLY_INITRD_LINUX_CUSTOM="initramfs-linux.img"' >> "$MNT/etc/default/grub"
 fi
 
+# GRUB password: starting the system needs none, but editing a boot entry or opening GRUB's
+# command line (the way to get a root shell without logging in) needs the account's name
+# and password. GRUB reads the keyboard as a US layout.
+GRUB_HASH=$(printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | in_target grub-mkpasswd-pbkdf2 | awk '/grub\.pbkdf2/{print $NF}')
+[[ $GRUB_HASH == grub.pbkdf2.* ]] || fail "Could not create the GRUB password."
+cat > "$MNT/etc/grub.d/01_ulmaria_password" <<EOF
+#!/bin/sh
+cat <<'GRUB'
+set superusers="$USERNAME"
+password_pbkdf2 $USERNAME $GRUB_HASH
+GRUB
+EOF
+chmod 700 "$MNT/etc/grub.d/01_ulmaria_password"
+in_target /usr/local/bin/ulmaria-grub-unrestricted
+
+SECUREBOOT_KEYS=0
+SECUREBOOT_ENROLLED=0
 if [[ $FIRMWARE == uefi ]]; then
+  GRUB_OPTS=(--target="$GRUB_EFI_TARGET" --efi-directory=/boot)
+  if [[ $SIGN_BOOT == 1 && -x $MNT/usr/bin/sbctl ]]; then
+    # Secure Boot: this computer gets its own signing keys. GRUB and the kernels are signed
+    # with them now, and again by sbctl's pacman hook after every update. "tpm" lets GRUB
+    # load its files with Secure Boot on; the firmware checks each kernel's signature.
+    in_target sbctl create-keys
+    SECUREBOOT_KEYS=1
+    GRUB_OPTS+=(--modules=tpm --disable-shim-lock)
+  fi
   # A normal boot entry, plus the fallback path so the disk boots even without one.
-  in_target grub-install --target="$GRUB_EFI_TARGET" --efi-directory=/efi --bootloader-id="$DISTRO_NAME" || true
-  in_target grub-install --target="$GRUB_EFI_TARGET" --efi-directory=/efi --removable
+  in_target grub-install "${GRUB_OPTS[@]}" --bootloader-id="$DISTRO_NAME" || true
+  in_target grub-install "${GRUB_OPTS[@]}" --removable
 else
   in_target grub-install --target=i386-pc "$DISK"
 fi
 in_target grub-mkconfig -o /boot/grub/grub.cfg
+
+if [[ $SECUREBOOT_KEYS == 1 ]]; then
+  progress 48 "Signing the boot files for Secure Boot"
+  while IFS= read -r -d '' file; do
+    in_target sbctl sign -s "${file#"$MNT"}"
+  done < <(find "$MNT/boot/EFI" -iname '*.efi' -print0; find "$MNT/boot" -maxdepth 1 -name 'vmlinuz-*' -print0)
+  # The keys can only be put into the firmware while it is in "setup mode" (the owner of
+  # the PC chooses that in the firmware settings). Microsoft's keys are kept alongside, as
+  # some graphics cards and docks need them to start.
+  setup_mode=$(od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ' || true)
+  if [[ $setup_mode == 1 ]]; then
+    if in_target sbctl enroll-keys --microsoft; then
+      SECUREBOOT_ENROLLED=1
+      echo "Secure Boot keys enrolled."
+    else
+      echo "Could not enroll the Secure Boot keys; see SECURITY.md to do it later."
+    fi
+  else
+    echo "The firmware is not in setup mode: Secure Boot keys are ready but not enrolled (see SECURITY.md)."
+  fi
+fi
 
 #####################################################################################
 # The AUR helper and the desktop build packages as the new user, which needs sudo
@@ -293,18 +461,23 @@ chmod 440 "$MNT/etc/sudoers.d/99-installer"
 
 if [[ $INSTALL_YAY == 1 || $INSTALL_DESKTOP == 1 ]]; then
   progress 50 "Installing the yay AUR helper"
-  as_user bash -c '
+  # The pinned build recipe names the checksum of the yay binary, which makepkg verifies.
+  as_user bash -c "
     set -e
     rm -rf /tmp/yay-bin
-    git clone --depth 1 https://aur.archlinux.org/yay-bin.git /tmp/yay-bin
+    git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin
     cd /tmp/yay-bin
+    git checkout -q --detach '$YAY_BIN_COMMIT'
     makepkg -si --noconfirm
-    rm -rf /tmp/yay-bin'
+    rm -rf /tmp/yay-bin"
 fi
 
 if [[ $INSTALL_BLACKARCH == 1 ]]; then
   progress 53 "Adding the BlackArch repository"
+  # This script adds BlackArch's signing key and runs as root: only the reviewed version runs.
   curl -fsSL -o "$MNT/root/strap.sh" https://blackarch.org/strap.sh
+  echo "$BLACKARCH_STRAP_SHA256  $MNT/root/strap.sh" | sha256sum -c --quiet - ||
+    fail "BlackArch's setup script has changed since this installer was made, so it was not run. Add BlackArch later from blackarch.org, or use a newer installer."
   in_target bash /root/strap.sh
   rm -f "$MNT/root/strap.sh"
 fi
@@ -313,19 +486,14 @@ fi
 if [[ $INSTALL_DESKTOP == 1 ]]; then
   progress 55 "Downloading the desktop"
   DOTS_DIR=/home/$USERNAME/.local/share/dots-hyprland
-  # ISOs built by the workflow carry the desktop's packages prebuilt (no compiling here),
-  # made from a known illogical-impulse commit: use the dotfiles from that same commit.
+  fetch_commit "$DESKTOP_DOTS" "$DOTS_COMMIT" "$DOTS_DIR"
+
+  # ISOs built by the workflow carry the desktop's packages prebuilt (no compiling here).
+  # They are used only if they were built from the pinned commit and match their checksums.
   PREBUILT=$INSTALLER_DIR/desktop-packages
   SETUP_FLAGS="-f -s --skip-backup --skip-plasmaintg"
-  if [[ -f $PREBUILT/DOTS_COMMIT ]]; then
-    DOTS_COMMIT=$(<"$PREBUILT/DOTS_COMMIT")
-    as_user bash -c "git init -q '$DOTS_DIR' && cd '$DOTS_DIR' && git remote add origin '$DESKTOP_DOTS' &&
-                     git fetch -q --depth 1 origin '$DOTS_COMMIT' && git checkout -q -B main FETCH_HEAD"
-  else
-    as_user git clone --depth 1 "$DESKTOP_DOTS" "$DOTS_DIR"
-  fi
-
-  if [[ -f $PREBUILT/DOTS_COMMIT ]]; then
+  if [[ -f $PREBUILT/DOTS_COMMIT && $(<"$PREBUILT/DOTS_COMMIT") == "$DOTS_COMMIT" ]] &&
+     (cd "$PREBUILT" && sha256sum -c --quiet SHA256SUMS); then
     progress 57 "Installing the desktop"
     mkdir -p "$MNT/var/cache/ulmaria-desktop"
     cp "$PREBUILT"/*.pkg.tar.zst "$MNT/var/cache/ulmaria-desktop/"
@@ -344,6 +512,8 @@ if [[ $INSTALL_DESKTOP == 1 ]]; then
     else
       echo "Prebuilt desktop packages did not install; building them instead."
     fi
+  else
+    echo "No usable prebuilt desktop packages; building the desktop here."
   fi
 
   # illogical-impulse's own installer. In -f mode a failed command asks
@@ -377,12 +547,9 @@ if [[ $INSTALL_DESKTOP == 1 ]]; then
   done
 
   # Its systemd steps are skipped in a chroot (no running systemd), so do them here.
-  # ydotool for this user only: enabling it globally also starts it in the login screen's
-  # session, where it fails (no access to /dev/uinput).
-  as_user mkdir -p "/home/$USERNAME/.config/systemd/user/default.target.wants"
-  as_user ln -sf /usr/lib/systemd/user/ydotool.service \
-    "/home/$USERNAME/.config/systemd/user/default.target.wants/ydotool.service"
-  echo i2c-dev > "$MNT/etc/modules-load.d/i2c-dev.conf"
+  # ydotool is left off on purpose: its daemon lets any program you run type and click as
+  # you, in every window. SECURITY.md says what needs it and how to switch it on.
+  echo i2c-dev > "$MNT/etc/modules-load.d/i2c-dev.conf"   # brightness of external monitors
 
   # illogical-impulse sets decoration.shadow.render_power = 10, but Hyprland only accepts 1-4,
   # which shows a "Your config has errors" banner on every login. Clamp it to 4.
@@ -403,7 +570,7 @@ EOF
 
   progress 91 "Installing the end4-pC shell"
   as_user mkdir -p "/home/$USERNAME/.config/quickshell"
-  as_user git clone --depth 1 "$DESKTOP_SHELL" "/home/$USERNAME/.config/quickshell/end4-pC"
+  fetch_commit "$DESKTOP_SHELL" "$SHELL_COMMIT" "/home/$USERNAME/.config/quickshell/end4-pC"
 
   HYPR_CUSTOM=/home/$USERNAME/.config/hypr/custom
   as_user mkdir -p "$HYPR_CUSTOM"
@@ -426,13 +593,88 @@ EOF
 -- Added by the Ulmaria installer: open end4-pC settings
 hl.bind("SUPER + escape", hl.dsp.global("quickshell:settingsToggle"), {description = "Toggle settings"})
 EOF
+
+  progress 93 "Switching off the desktop's background internet use"
+  # Out of the box the desktop contacts outside services without being asked. Those are
+  # switched off here; features you start yourself (AI chat, web search, online wallpapers)
+  # are untouched. SECURITY.md lists each change and how to undo it.
+  SHELL_DIR=$MNT/home/$USERNAME/.config/quickshell/end4-pC
+  # 1. The bar looked up this computer's public IP address (api.ipify.org) at every login
+  #    and every network change. No setting controls it.
+  sed -i 's|command: \["curl", "-fsS", "--max-time", "5", "https://api.ipify.org"\]|command: ["true"] // Ulmaria: no public IP lookup|' \
+    "$SHELL_DIR/services/Network.qml"
+  # 2. Every song played was sent (title, artist) to lyrics websites. No setting controls it.
+  sed -i 's|^\( *\)function restartLyrics() {$|&\n\1    root.status = "no_info"; return // Ulmaria: no automatic lyrics lookup|' \
+    "$SHELL_DIR/services/LyricsService.qml"
+  if grep -q 'api\.ipify\.org' "$SHELL_DIR/services/Network.qml" ||
+     ! grep -q 'Ulmaria: no automatic lyrics lookup' "$SHELL_DIR/services/LyricsService.qml"; then
+    fail "The end4-pC shell changed and its privacy patches no longer apply (engine/install.sh)."
+  fi
+  # 3. The location agent that lets the desktop ask for this computer's position.
+  sed -i 's|^\( *\)\(hl\.exec_cmd(.*start_geoclue_agent\.sh.*\)$|\1-- \2 -- Ulmaria: no location agent|' \
+    "$MNT/home/$USERNAME/.config/hypr/hyprland/execs.lua" || true
+  # 4. Settings: no update counter (ulmaria-updates.timer checks once a day instead) and no
+  #    location for the weather widget. Merged into the settings file if one exists.
+  as_user python3 - "/home/$USERNAME/.config/illogical-impulse/config.json" <<'EOF'
+import json, os, sys
+path = sys.argv[1]
+try:
+    with open(path) as f:
+        config = json.load(f)
+except (OSError, ValueError):
+    config = {}
+config.setdefault("updates", {})["enableCheck"] = False
+config.setdefault("bar", {}).setdefault("weather", {})["enableGPS"] = False
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path, "w") as f:
+    json.dump(config, f, indent=2)
+EOF
 fi
 
 #####################################################################################
 progress 96 "Finishing up"
 in_target xdg-user-dirs-update 2>/dev/null || true
+
+# Apps from Flathub run sandboxed; the store is set up, nothing is installed from it.
+if [[ -x $MNT/usr/bin/flatpak ]]; then
+  in_target flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo ||
+    echo "Could not add Flathub now; add it later with: flatpak remote-add flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+fi
+
+# Snapshots: one before and one after every pacman transaction, the last 10 kept. Installed
+# last, so the install's own package steps don't each make one.
+if in_target pacman -S --noconfirm --needed snapper snap-pac; then
+  in_target snapper --no-dbus -c root create-config /
+  sed -i -e 's/^TIMELINE_CREATE=.*/TIMELINE_CREATE="no"/' \
+         -e 's/^NUMBER_LIMIT=.*/NUMBER_LIMIT="10"/' \
+         -e 's/^NUMBER_LIMIT_IMPORTANT=.*/NUMBER_LIMIT_IMPORTANT="5"/' "$MNT/etc/snapper/configs/root"
+  enable_services snapper-cleanup.timer
+  mkdir -p "$MNT/.bootbackup"
+  rsync -a --delete --exclude=/EFI --exclude=/grub "$MNT/boot/" "$MNT/.bootbackup/"
+  in_target snapper --no-dbus -c root create --description "Fresh install" || true
+else
+  echo "Snapshots are not available here (snapper could not be installed)."
+fi
+
+# DNS goes through systemd-resolved (encrypted, see resolved.conf.d). Done last: until
+# here the new system used the live system's DNS settings.
+if [[ -e $MNT/usr/lib/systemd/system/systemd-resolved.service ]]; then
+  rm -f "$MNT/etc/resolv.conf"
+  ln -s /run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
+fi
+
+# What was installed, for ulmaria-check.
+cat > "$MNT/etc/ulmaria/install.conf" <<EOF
+ARCH=$ARCH
+FIRMWARE=$FIRMWARE
+ENCRYPTED=$ENCRYPT
+DESKTOP=$INSTALL_DESKTOP
+SECUREBOOT_KEYS=$SECUREBOOT_KEYS
+SECUREBOOT_ENROLLED=$SECUREBOOT_ENROLLED
+EOF
+
 rm -f "$MNT/etc/sudoers.d/99-installer"
 progress 100 "Done"
-# The password never appears in the log: it is only passed to chpasswd on stdin.
+# The passwords never appear in the log: they are only passed to commands on stdin.
 install -Dm600 "$LOG" "$MNT/var/log/ulmaria-install.log"
 sync

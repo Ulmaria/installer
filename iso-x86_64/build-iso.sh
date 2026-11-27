@@ -71,10 +71,12 @@ install -Dm644 "$INSTALLER/live/bash_profile" "$AIROOT/home/live/.bash_profile"
 
 # ---------------------------------------------------------------- installer
 mkdir -p "$AIROOT/opt/ulmaria-installer"
-cp -r "$INSTALLER/app" "$INSTALLER/engine" "$INSTALLER/live" "$INSTALLER/sddm" "$AIROOT/opt/ulmaria-installer/"
+cp -r "$INSTALLER/app" "$INSTALLER/engine" "$INSTALLER/live" "$INSTALLER/sddm" "$INSTALLER/system" \
+  "$INSTALLER/pins.env" "$AIROOT/opt/ulmaria-installer/"
 find "$AIROOT/opt/ulmaria-installer" -name __pycache__ -prune -exec rm -rf {} +
 # Prebuilt desktop packages (build-desktop-packages.sh), so installs don't compile anything.
 if [[ -f desktop-packages/DOTS_COMMIT ]]; then
+  (cd desktop-packages && sha256sum -c --quiet SHA256SUMS)
   cp -r desktop-packages "$AIROOT/opt/ulmaria-installer/desktop-packages"
   echo "Including $(ls desktop-packages/*.pkg.tar.zst | wc -l) prebuilt desktop packages"
 else

@@ -5,6 +5,8 @@
 #
 #   tests/install-in-vm.sh <uefi|bios> <encrypt 0|1> <desktop 0|1>
 #
+# TPM=0 in the environment gives a UEFI VM without a TPM chip (default: with one).
+#
 # Needs qemu, OVMF, cloud-localds (cloud-image-utils) and an x86_64 host; uses KVM when
 # /dev/kvm is usable. Logs go to $WORK/logs. With desktop=1, prebuilt packages are taken
 # from iso-x86_64/desktop-packages if present (otherwise the desktop is compiled: slow).
@@ -32,7 +34,7 @@ if [[ ! -s $CACHE/arch-cloudimg.qcow2 ]]; then
   (cd "$CACHE" && echo "$(awk '{print $1}' arch-cloudimg.qcow2.SHA256)  arch-cloudimg.qcow2.part" | sha256sum -c -)
   mv "$CACHE/arch-cloudimg.qcow2.part" "$CACHE/arch-cloudimg.qcow2"
 fi
-rm -f helper.qcow2 target.qcow2 seed.img vars.fd
+rm -rf helper.qcow2 target.qcow2 seed.img vars.fd tpm
 qemu-img create -q -f qcow2 -b "$CACHE/arch-cloudimg.qcow2" -F qcow2 helper.qcow2 24G
 qemu-img create -q -f qcow2 target.qcow2 32G
 
@@ -51,7 +53,7 @@ cloud-localds seed.img user-data
 # start with Secure Boot enforcing.
 # shellcheck source=qemu-args.sh
 source "$HERE/qemu-args.sh"
-qemu_args "$FIRMWARE"   # sets QEMU_ARGS; creates vars.fd for UEFI
+qemu_args "$FIRMWARE" "${TPM:-1}"   # sets QEMU_ARGS; creates vars.fd for UEFI
 
 qemu-system-x86_64 "${QEMU_ARGS[@]}" -m 4096 \
   -drive file=helper.qcow2,if=virtio,format=qcow2 \
@@ -69,7 +71,8 @@ for i in $(seq 1 120); do
   [[ $i -eq 120 ]] && { echo "The helper VM did not come up; see logs/helper-serial.log"; exit 1; }
   sleep 5
 done
-"${SSH[@]}" 'cloud-init status --wait >/dev/null 2>&1 || true; uname -r; [ -d /sys/firmware/efi ] && echo "booted: UEFI" || echo "booted: BIOS"'
+"${SSH[@]}" 'cloud-init status --wait >/dev/null 2>&1 || true; uname -r
+  [ -d /sys/firmware/efi ] && echo "booted: UEFI" || echo "booted: BIOS"; [ -e /sys/class/tpm/tpm0 ] && echo "TPM: yes" || echo "TPM: no"'
 
 # ---- what the live ISO has that the cloud image lacks
 "${SSH[@]}" 'sudo systemctl start pacman-init.service 2>/dev/null || true
@@ -111,5 +114,5 @@ if [[ $status -ne 0 ]] || ! grep -q '^::progress 100 ' logs/install.log; then
   exit 1
 fi
 "${SSH[@]}" 'sudo poweroff' 2>/dev/null || true
-for _ in $(seq 1 30); do kill -0 "$(cat helper.pid)" 2>/dev/null || break; sleep 2; done
+for _ in $(seq 1 30); do kill -0 "$(cat helper.pid 2>/dev/null)" 2>/dev/null || break; sleep 2; done
 echo "Install finished: $WORK/target.qcow2"

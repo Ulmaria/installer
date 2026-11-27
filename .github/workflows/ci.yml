@@ -21,9 +21,8 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+# A newer push replaces the quick jobs of an older one (see each job's "concurrency"), but
+# never a desktop package build that is under way: that one always finishes and is cached.
 
 permissions:
   contents: read
@@ -32,6 +31,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    concurrency: { group: "lint-${{ github.ref }}", cancel-in-progress: true }
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -74,6 +74,7 @@ jobs:
   ui:
     name: Installer pages render
     runs-on: ubuntu-latest
+    concurrency: { group: "ui-${{ github.ref }}", cancel-in-progress: true }
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -97,6 +98,8 @@ jobs:
   desktop-packages:
     name: Desktop packages (cached)
     runs-on: ubuntu-latest
+    # One build at a time; a second push waits, then finds the cache filled.
+    concurrency: { group: desktop-packages, cancel-in-progress: false }
     timeout-minutes: 150
     container:
       image: archlinux:latest
@@ -123,11 +126,16 @@ jobs:
     name: Install ${{ matrix.firmware }}, ${{ matrix.encrypt == 1 && 'encrypted' || 'not encrypted' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    concurrency: { group: "install-${{ github.ref }}-${{ matrix.firmware }}-${{ matrix.encrypt }}", cancel-in-progress: true }
     strategy:
       fail-fast: false
       matrix:
         firmware: [uefi, bios]
         encrypt: [1, 0]
+    env:
+      # The encrypted UEFI install gets a TPM chip (Secure Boot must end up enforcing); the
+      # other UEFI install has none (the keys must then not be enrolled, and it must still start).
+      TPM: ${{ matrix.encrypt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up QEMU with KVM
@@ -153,6 +161,7 @@ jobs:
     needs: desktop-packages
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    concurrency: { group: "install-desktop-${{ github.ref }}", cancel-in-progress: true }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up QEMU with KVM

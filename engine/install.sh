@@ -415,8 +415,9 @@ if [[ $FIRMWARE == uefi ]]; then
   GRUB_OPTS=(--target="$GRUB_EFI_TARGET" --efi-directory=/boot)
   if [[ $SIGN_BOOT == 1 && -x $MNT/usr/bin/sbctl ]]; then
     # Secure Boot: this computer gets its own signing keys. GRUB and the kernels are signed
-    # with them now, and again by sbctl's pacman hook after every update. "tpm" lets GRUB
-    # load its files with Secure Boot on; the firmware checks each kernel's signature.
+    # with them now, and again by sbctl's pacman hook after every update. With Secure Boot on,
+    # GRUB only loads its files and the kernel if its "tpm" module vouches for them, which
+    # needs a TPM chip; the firmware then checks each kernel's signature.
     in_target sbctl create-keys
     SECUREBOOT_KEYS=1
     GRUB_OPTS+=(--modules=tpm --disable-shim-lock)
@@ -438,7 +439,9 @@ if [[ $SECUREBOOT_KEYS == 1 ]]; then
   # the PC chooses that in the firmware settings). Microsoft's keys are kept alongside, as
   # some graphics cards and docks need them to start.
   setup_mode=$(od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ' || true)
-  if [[ $setup_mode == 1 ]]; then
+  if [[ $setup_mode == 1 && ! -e /sys/class/tpm/tpm0 ]]; then
+    echo "This PC has no TPM chip: GRUB could not start with Secure Boot on, so the keys are not enrolled."
+  elif [[ $setup_mode == 1 ]]; then
     if in_target sbctl enroll-keys --microsoft; then
       SECUREBOOT_ENROLLED=1
       echo "Secure Boot keys enrolled."

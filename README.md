@@ -61,8 +61,8 @@ steps for testing.
 
 Every push runs `.github/workflows/ci.yml`: lint, a render of every installer page, and four
 real installs in VMs (BIOS and UEFI, each encrypted and not) plus one with the desktop. Each
-installed system is then started and `ulmaria-check` runs on it; the UEFI ones must start with
-Secure Boot enforcing. Jobs run side by side and don't stop each other; after a fix,
+installed system is then started and `ulmaria-check` runs on it; the UEFI ones with a TPM chip
+must start with Secure Boot enforcing. Jobs run side by side and don't stop each other; after a fix,
 `gh run rerun <run id> --failed` repeats only the jobs that failed. The desktop's packages are
 built once per `pins.env` and cached.
 

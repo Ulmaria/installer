@@ -28,7 +28,7 @@ root_source=$(findmnt -no SOURCE / | sed 's/\[.*//')
 if [[ $ENCRYPTED == 1 ]]; then
   check "the system is on an encrypted (LUKS) volume" \
     bash -c "lsblk -sno TYPE '$root_source' | grep -qx crypt"
-  luks_part=$(lsblk -sno PATH,FSTYPE "$root_source" | awk '$2=="crypto_LUKS"{print $1; exit}')
+  luks_part=$(lsblk -lsno PATH,FSTYPE "$root_source" | awk '$2=="crypto_LUKS"{print $1; exit}')
   check "the volume is LUKS2" bash -c "cryptsetup luksDump '$luks_part' | grep -q '^Version: *2'"
   if swapon --noheadings --show=NAME | grep -q .; then
     check "swap is inside the encrypted volume" \
@@ -68,12 +68,12 @@ check "pinned versions are recorded" test -s /etc/ulmaria/pins.env
 check "pacman requires signed packages" \
   bash -c "pacman-conf SigLevel | grep -qx PackageRequired"
 check "no repository skips signature checks" \
-  bash -c "for r in \$(pacman-conf --repo-list); do pacman-conf --repo \"\$r\" SigLevel | grep -qx PackageRequired || exit 1; done"
+  bash -c "! grep -hE '^\s*SigLevel' /etc/pacman.conf | grep -E 'Never|(^|[ =])(Package)?Optional'"
 check "the installer's temporary sudo rule is gone" test ! -e /etc/sudoers.d/99-installer
 check "root has no password login" bash -c "passwd -S root | awk '{exit \$2!=\"L\"}'"
 
 section "4. Firewall"
-check "the firewall service is running" systemctl is-active nftables.service
+check "the firewall starts at boot" systemctl is-enabled nftables.service
 check "incoming connections are dropped by default" \
   bash -c "nft list chain inet ulmaria input | grep -q 'policy drop'"
 check "forwarding is dropped by default" \

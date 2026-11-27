@@ -32,6 +32,8 @@ passphrase at every start. `/boot` (GRUB, kernels) is a separate, unencrypted 1 
   2. Start Ulmaria and run `sudo sbctl enroll-keys --microsoft`, then `sudo sbctl status`.
   3. Restart and switch Secure Boot on in the firmware settings if it isn't already.
   If the firmware was already in setup mode during the install, this was done for you.
+  **Only do this on a PC with a TPM chip** (`ls /sys/class/tpm` shows `tpm0`): without one,
+  GRUB cannot start while Secure Boot is on. The installer skips enrolling on such PCs.
 - **Limit:** Secure Boot verifies GRUB and the kernel, not the boot image (initramfs) or GRUB's
   configuration on `/boot`. Someone with repeated physical access could still tamper with those.
 

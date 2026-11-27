@@ -82,5 +82,14 @@ sudo pacman -S --needed archiso
 sudo installer/iso-x86_64/build-iso.sh     # -> installer/iso-x86_64/out/ulmaria-*.iso
 ```
 
+Releases built by the workflow are signed. To check a download (the key's fingerprint is
+`DBA6 3D22 30AC F635 8206  E2F7 1054 9715 AFA0 0890`):
+
+```bash
+gpg --import signing-key.asc                 # from this repository
+gpg --verify SHA256SUMS.asc SHA256SUMS       # "Good signature from Ulmaria ISO signing key"
+sha256sum -c SHA256SUMS                      # the ISO matches the signed checksum
+```
+
 The ISO boots on BIOS and UEFI PCs (Arch's releng profile), logs in to Hyprland and opens the
 installer. Old BIOS PCs get GRUB in BIOS mode; UEFI PCs get GRUB in UEFI mode.

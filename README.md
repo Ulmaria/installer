@@ -16,11 +16,13 @@ by default, and checked by automated tests on every push.
 | Software sources | Everything from outside Arch's signed repositories is pinned to an exact version in `pins.env`; prebuilt desktop packages are checksummed; ISO releases are signed |
 | Firewall | `nftables`: incoming connections dropped unless this computer started them. Bluetooth radio off until switched on |
 | App confinement | AppArmor enabled; Flatpak with Flathub for sandboxed apps |
-| Kernel | Hardening sysctls, memory zeroed on allocation and free, rarely used protocols and FireWire blocked, no core dumps |
+| Kernel | Hardening sysctls, memory zeroed on allocation and free (not on free in fast mode), rarely used protocols and FireWire blocked, no core dumps |
 | Input | The `ydotool` keystroke-injection daemon is switched off |
 | Network | A different MAC address on every network, hostname not sent, DNS over TLS (Quad9), `tor` and `wireguard-tools` installed |
 | Desktop | Background lookups removed from the shell (public IP, song lyrics, location); update counter and weather location off |
 | Updates and recovery | btrfs with a snapshot before and after every pacman transaction; daily update and vulnerability notice; a second kernel as fallback |
+
+| Memory | Compressed swap in memory (zram) ahead of the encrypted swap file; `systemd-oomd` stops one runaway app instead of the PC freezing |
 
 Details, limits and how to change each part: [`system/usr/share/doc/ulmaria/SECURITY.md`](system/usr/share/doc/ulmaria/SECURITY.md)
 (installed as `/usr/share/doc/ulmaria/SECURITY.md`). On an installed system, `sudo ulmaria-check`
@@ -138,10 +140,26 @@ sha256sum -c SHA256SUMS                      # the ISO matches the signed checks
 The ISO boots on BIOS and UEFI PCs (Arch's releng profile), logs in to Hyprland and opens the
 installer. Old BIOS PCs get GRUB in BIOS mode; UEFI PCs get GRUB in UEFI mode.
 
-To keep the live image small it leaves out man pages, Hyprland's wallpapers, and the firmware
-for NVIDIA and AMD graphics cards (the installer's pages still draw without it, more slowly).
-Wi-Fi firmware is included. This only concerns the USB installer; the installed system gets the
-full firmware. While it downloads packages, the installer shows the amount and the speed.
+The live image is compressed with zstd, not xz: compressing it took 25 minutes of a 29-minute
+build with xz and takes about 10 seconds now, and the live system reads faster. To keep it small
+it leaves out man pages, Hyprland's wallpapers, C headers, static libraries, documentation,
+translations other than English, about 60 tools of Arch's install ISO that the installer never
+calls, and the firmware for NVIDIA and AMD graphics cards (the installer's pages still draw
+without it, more slowly). Wi-Fi firmware is included. This only concerns the USB installer; the
+installed system gets the full firmware. The ISO went from 1.72 GB to 1.35 GB.
+
+## What the installer does for speed
+
+- Ten package downloads at a time, during the install and on the installed system; `makepkg`
+  uses every CPU core.
+- While packages download, the status line shows the amount and the speed.
+- The desktop's packages are prebuilt in CI, so an install compiles nothing.
+- **Fast mode** (Extras page, suggested on PCs with under 6 GB of memory): no animations, blur or
+  shadows, and memory is not wiped a second time when freed.
+- The pointer is drawn in software only on older graphics cards and in virtual machines.
+
+The install still downloads and unpacks every package on the PC. Copying a prebuilt system image
+instead would cut it to a few minutes; that is planned, not done.
 
 ## AI coding agents on older processors
 

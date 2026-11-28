@@ -254,6 +254,15 @@ class Backend(QObject):
         self._status = status
         self.progressChanged.emit()
 
+    @Property(bool, constant=True)
+    def lowPower(self):
+        """True on a PC with under 6 GB of memory: fast mode is then suggested."""
+        try:
+            with open("/proc/meminfo") as f:
+                return int(f.readline().split()[1]) < 6 * 1024 * 1024
+        except (OSError, ValueError, IndexError):
+            return False
+
     @Slot("QVariant")
     def startInstall(self, settings):
         settings = settings.toVariant() if hasattr(settings, "toVariant") else dict(settings)
@@ -271,6 +280,7 @@ class Backend(QObject):
             "DISTRO_NAME": self._branding.get("name", "Ulmaria"),
             "INSTALL_DESKTOP": "1",
             "ENCRYPT": "1" if settings.get("encrypt", True) else "0",
+            "FAST_MODE": "1" if settings.get("fastMode", False) else "0",
             "INSTALL_YAY": "1" if settings.get("yay", True) else "0",
             "INSTALL_BLACKARCH": "1" if settings.get("blackarch", False) else "0",
         }

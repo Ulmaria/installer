@@ -15,6 +15,8 @@ QtObject {
     property string hostname: "ulmaria"
     property string password: ""
     property bool encrypt: true
+    property bool fastMode: false
+    property bool fastModeSuggested: false   // set once, when the Extras page first opens
     property bool yay: true
     property bool blackarch: false
     property bool confirmedErase: false
@@ -26,7 +28,7 @@ QtObject {
         return {
             locale: locale, keyboard: keyboard, timezone: timezone, disk: disk,
             fullName: fullName, username: username, hostname: hostname, password: password,
-            encrypt: encrypt, yay: yay, blackarch: blackarch
+            encrypt: encrypt, fastMode: fastMode, yay: yay, blackarch: blackarch
         }
     }
 }

@@ -44,9 +44,35 @@ EOF
 # (the session shows a plain colour), and firmware for NVIDIA and AMD graphics cards (the
 # installer's pages also draw without it, more slowly; Wi-Fi firmware stays). Skipping them
 # here means they are neither installed nor compressed.
-sed -i '/^\[options\]/a NoExtract = usr/share/man/* usr/share/hypr/wall*.png usr/lib/firmware/nvidia/* usr/lib/firmware/amdgpu/* usr/lib/firmware/radeon/*' \
+sed -i '/^\[options\]/a NoExtract = usr/share/man/* usr/share/hypr/wall*.png usr/lib/firmware/nvidia/* usr/lib/firmware/amdgpu/* usr/lib/firmware/radeon/* usr/include/* usr/lib/*.a usr/share/doc/* usr/share/gtk-doc/* usr/share/info/* usr/share/gir-1.0/* usr/share/locale/* !usr/share/locale/en* !usr/share/locale/locale.alias' \
   "$PROFILE/pacman.conf"
 grep -q '^NoExtract = usr/share/man' "$PROFILE/pacman.conf"
+
+# Tools of Arch's install ISO that the installer never calls. Each line that is not in the
+# list (the list changes between archiso versions) is simply not found.
+for package in archinstall clonezilla partimage fsarchiver ddrescue testdisk nmap tcpdump lynx \
+  irssi tmux screen vim espeakup brltty livecd-sounds darkhttpd gpm lftp mc man-db man-pages \
+  texinfo cloud-init qemu-guest-agent virtualbox-guest-utils-nox hyperv open-vm-tools open-iscsi \
+  openconnect openvpn pptpclient ppp rp-pppoe vpnc xl2tpd modemmanager \
+  usb_modeswitch mmc-utils tpm2-tools udftools xfsprogs jfsutils f2fs-tools bcachefs-tools \
+  nilfs-utils mdadm dmraid sof-firmware alsa-utils bind ldns sequoia-sq openpgp-card-tools \
+  pcsclite libfido2 kitty-terminfo foot-terminfo rxvt-unicode-terminfo wezterm-terminfo \
+  wvdial; do
+  sed -i "/^${package}\$/d" "$PROFILE/packages.x86_64"
+done
+
+# Compress with zstd instead of xz: the build is many times faster and the live system reads
+# faster, for an image a little larger. (xz spent 25 minutes here; a third of the image is
+# firmware and kernel modules that are already compressed and cannot shrink.)
+sed -i "s/^airootfs_image_tool_options=.*/airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '10' '-b' '1M')/" \
+  "$PROFILE/profiledef.sh"
+grep -q "^airootfs_image_tool_options=('-comp' 'zstd'" "$PROFILE/profiledef.sh"
+# The same for the live system's boot image.
+if [[ -f $AIROOT/etc/mkinitcpio.conf.d/archiso.conf ]]; then
+  sed -i -e 's/^COMPRESSION=.*/COMPRESSION="zstd"/' -e 's/^COMPRESSION_OPTIONS=.*/COMPRESSION_OPTIONS=(-10 -T0)/' \
+    "$AIROOT/etc/mkinitcpio.conf.d/archiso.conf"
+  grep -H COMPRESSION "$AIROOT/etc/mkinitcpio.conf.d/archiso.conf"
+fi
 
 # ---------------------------------------------------------------- identity
 sed -i \

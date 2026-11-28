@@ -5,6 +5,11 @@ Page {
     title: "Extras"
     subtitle: "Optional components. You can add them later too."
     icon: "widgets"
+    // Suggest fast mode on a PC with little memory; the choice stays the user's.
+    Component.onCompleted: if (!Store.fastModeSuggested) {
+        Store.fastModeSuggested = true
+        Store.fastMode = backend.lowPower
+    }
 
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
@@ -18,6 +23,14 @@ Page {
             description: "The " + backend.branding.name + " desktop: Hyprland with the end4-pC shell (bar, launcher, widgets, settings)."
             checked: true
             locked: true
+        }
+        ToggleCard {
+            width: parent.width
+            icon: "speed"
+            title: "Fast mode"
+            description: "For older or slower PCs: no animations, blur or shadows, and memory is not wiped a second time when freed (slightly less private)."
+            checked: Store.fastMode
+            onToggled: (on) => Store.fastMode = on
         }
         ToggleCard {
             width: parent.width

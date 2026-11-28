@@ -8,7 +8,7 @@
 # on a freshly installed system.
 [[ $EUID -eq 0 ]] || { echo "Run as root: sudo ulmaria-check"; exit 2; }
 
-ARCH=$(uname -m) FIRMWARE=bios ENCRYPTED=0 DESKTOP=0 SECUREBOOT_KEYS=0 SECUREBOOT_ENROLLED=0
+ARCH=$(uname -m) FIRMWARE=bios ENCRYPTED=0 FAST_MODE=0 DESKTOP=0 SECUREBOOT_KEYS=0 SECUREBOOT_ENROLLED=0
 # shellcheck source=/dev/null
 [[ -r /etc/ulmaria/install.conf ]] && source /etc/ulmaria/install.conf
 
@@ -31,8 +31,8 @@ if [[ $ENCRYPTED == 1 ]]; then
   luks_part=$(cryptsetup status "$root_source" 2>/dev/null | awk '$1=="device:"{print $2}')
   check "the volume is LUKS2" cryptsetup isLuks --type luks2 "$luks_part"
   if swapon --noheadings --show=NAME | grep -q .; then
-    check "swap is inside the encrypted volume" \
-      bash -c "swapon --noheadings --show=NAME | grep -qx /swap/swapfile"
+    check "swap on disk is inside the encrypted volume" \
+      bash -c "swapon --noheadings --show=NAME | grep -v '^/dev/zram' | grep -qx /swap/swapfile"
   fi
 else
   warn "this system was installed without disk encryption"
@@ -124,9 +124,14 @@ net.ipv6.conf.all.accept_redirects 0
 net.ipv4.tcp_syncookies 1
 net.ipv6.conf.default.use_tempaddr 2
 EOF
-for param in slab_nomerge init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 randomize_kstack_offset=on; do
+for param in slab_nomerge init_on_alloc=1 page_alloc.shuffle=1 randomize_kstack_offset=on; do
   check "kernel started with $param" cmdline_has "$param"
 done
+if [[ $FAST_MODE == 1 ]]; then
+  warn "fast mode: memory is not wiped again when freed (init_on_free)"
+else
+  check "kernel started with init_on_free=1" cmdline_has init_on_free=1
+fi
 check "crashed programs leave no memory dumps" \
   bash -c "[[ \$(sysctl -n kernel.core_pattern) == '|/bin/false' ]]"
 check "risky kernel modules can't load (dccp)" bash -c "! modprobe dccp 2>/dev/null"
@@ -191,6 +196,12 @@ check "the daily update check is enabled for every user" \
 check "the clock is kept right (needed to verify signatures)" systemctl is-enabled systemd-timesyncd.service
 
 section "System health"
+if installed zram-generator; then
+  check "compressed swap in memory (zram) is on" bash -c "swapon --noheadings --show=NAME | grep -q '^/dev/zram'"
+else
+  warn "zram-generator is not installed: no compressed swap in memory"
+fi
+check "the out-of-memory guard (systemd-oomd) is running" systemctl is-active systemd-oomd.service
 failed_units=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
 if [[ -z ${failed_units// } ]]; then pass "no system service has failed"; else fail "failed services: $failed_units"; fi
 

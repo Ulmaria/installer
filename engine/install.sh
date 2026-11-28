@@ -28,6 +28,7 @@ INSTALL_DESKTOP=${INSTALL_DESKTOP:-1}
 INSTALL_YAY=${INSTALL_YAY:-1}
 INSTALL_BLACKARCH=${INSTALL_BLACKARCH:-0}
 ENCRYPT=${ENCRYPT:-1}
+FAST_MODE=${FAST_MODE:-0}   # 1: no desktop effects, no memory wipe on free (for slow PCs)
 DISK_PASSPHRASE=${DISK_PASSPHRASE:-$PASSWORD}
 EXTRA_KERNEL_PARAMS=${EXTRA_KERNEL_PARAMS:-}
 
@@ -100,6 +101,22 @@ in_target() { TARGET_CMD="$*"; arch-chroot "$MNT" "$@"; }
 # Run a command inside the new system as the new user.
 as_user() { TARGET_CMD="$*"; arch-chroot "$MNT" runuser -u "$USERNAME" -- "$@"; }
 # Fetch exactly one commit of a repository, as the new user.
+# True if every graphics card here is one whose driver handles hardware cursors well: AMD, the
+# NVIDIA proprietary driver, and Intel from about 2013 on (told apart by the CPU having AVX2).
+modern_graphics() {
+  local card driver found=0
+  for card in /sys/class/drm/card[0-9]; do
+    [[ -e $card/device/driver ]] || continue
+    driver=$(basename "$(readlink "$card/device/driver")")
+    found=1
+    case $driver in
+      amdgpu|nvidia|xe) ;;
+      i915) grep -qw avx2 /proc/cpuinfo || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  [[ $found == 1 ]]
+}
 fetch_commit() {   # <url> <commit> <directory in the new system>
   as_user bash -c "set -e; rm -rf '$3'; git init -q '$3'; cd '$3'; git remote add origin '$1'
                    git fetch -q --depth 1 origin '$2'; git checkout -q -B main FETCH_HEAD
@@ -259,14 +276,14 @@ progress 10 "Installing the base system"
 
 PACKAGES=(
   base "${KERNELS[@]}" linux-firmware mkinitcpio "${UCODE[@]}"
-  grub sudo networkmanager git base-devel nano vim man-db
+  grub sudo networkmanager git base-devel nano
   pipewire pipewire-pulse wireplumber rtkit bluez bluez-utils
   xdg-user-dirs
   btrfs-progs cryptsetup nftables rsync
 )
 # Security and privacy tools. Left out with a note if a repository doesn't carry one
 # (Arch Linux ARM, used by the test build, lacks a few).
-OPTIONAL_PACKAGES=(apparmor flatpak arch-audit pacman-contrib libnotify wireguard-tools tor torsocks)
+OPTIONAL_PACKAGES=(zram-generator apparmor flatpak arch-audit pacman-contrib libnotify wireguard-tools tor torsocks)
 [[ $SIGN_BOOT == 1 ]] && OPTIONAL_PACKAGES+=(sbctl)
 [[ $FIRMWARE == uefi ]] && PACKAGES+=(efibootmgr)
 [[ $INSTALL_DESKTOP == 1 ]] && PACKAGES+=(hyprland sddm kitty dbus)
@@ -282,6 +299,9 @@ done
 
 download_monitor &
 MONITOR_PID=$!
+
+# Use the whole connection: more downloads at once (pacman's default is 5).
+sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
 
 # pacstrap prints one line per package; turn its "(n/total)" counters into progress 20-35.
 # It copies the live system's keyring, which also works on Arch Linux ARM.
@@ -384,7 +404,14 @@ if [[ -f $MNT/etc/bluetooth/main.conf ]]; then
 fi
 
 enable_services NetworkManager.service bluetooth.service nftables.service apparmor.service \
-  systemd-resolved.service systemd-timesyncd.service
+  systemd-resolved.service systemd-timesyncd.service systemd-oomd.service
+
+# Later downloads and builds on the new system use the whole connection and every CPU core.
+sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' "$MNT/etc/pacman.conf"
+if [[ -f $MNT/etc/makepkg.conf ]]; then
+  # shellcheck disable=SC2016  # $(nproc) is for makepkg to run, not this script
+  sed -i 's/^#\?MAKEFLAGS=.*/MAKEFLAGS="-j$(nproc)"/' "$MNT/etc/makepkg.conf"
+fi
 in_target systemctl --global enable ulmaria-updates.timer
 
 progress 40 "Creating your account"
@@ -416,7 +443,12 @@ KERNEL_PARAMS="root=UUID=$ROOT_UUID"
 # AppArmor on, and kernel memory hardening: zero memory when it is handed out and when it
 # is freed, keep allocation caches apart, randomize page and kernel-stack placement.
 KERNEL_PARAMS+=" lsm=landlock,lockdown,yama,integrity,apparmor,bpf"
-KERNEL_PARAMS+=" slab_nomerge init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 randomize_kstack_offset=on"
+KERNEL_PARAMS+=" slab_nomerge init_on_alloc=1 page_alloc.shuffle=1 randomize_kstack_offset=on"
+# Wiping memory again when it is freed keeps secrets out of unused memory, at a cost of a few
+# percent of speed; fast mode leaves it out.
+[[ $FAST_MODE == 1 ]] || KERNEL_PARAMS+=" init_on_free=1"
+# Compressed swap in memory (zram) replaces the kernel's own compressed swap cache.
+[[ -e $MNT/usr/lib/systemd/system-generators/zram-generator ]] && KERNEL_PARAMS+=" zswap.enabled=0"
 [[ $ARCH == x86_64 ]] && KERNEL_PARAMS+=" vsyscall=none"
 [[ -n $EXTRA_KERNEL_PARAMS ]] && KERNEL_PARAMS+=" $EXTRA_KERNEL_PARAMS"
 
@@ -631,11 +663,27 @@ EOF
 
 -- Added by the Ulmaria installer: keyboard layout
 hl.config({ input = { kb_layout = "$KEYBOARD" } })
+EOF
+  # Drawing the pointer in software costs a little on every frame, so do it only where it is
+  # needed: with hardware cursors, older graphics chips (and virtual machines) hide the pointer
+  # until the mouse moves. Decided for the graphics card present now.
+  if ! modern_graphics; then
+    as_user bash -c "cat >> '$HYPR_CUSTOM/general.lua'" <<'EOF'
 
--- Added by the Ulmaria installer: draw the pointer in software. With hardware cursors,
--- older graphics chips hide the pointer until the mouse moves.
+-- Added by the Ulmaria installer: draw the pointer in software (older graphics card).
 hl.config({ cursor = { no_hardware_cursors = 1 } })
 EOF
+  fi
+  if [[ $FAST_MODE == 1 ]]; then
+    as_user bash -c "cat >> '$HYPR_CUSTOM/general.lua'" <<'EOF'
+
+-- Added by the Ulmaria installer (fast mode): no animations, blur or shadows.
+hl.config({
+    animations = { enabled = false },
+    decoration = { blur = { enabled = false }, shadow = { enabled = false } },
+})
+EOF
+  fi
   as_user bash -c "cat >> '$HYPR_CUSTOM/keybinds.lua'" <<'EOF'
 
 -- Added by the Ulmaria installer: open end4-pC settings
@@ -716,6 +764,7 @@ cat > "$MNT/etc/ulmaria/install.conf" <<EOF
 ARCH=$ARCH
 FIRMWARE=$FIRMWARE
 ENCRYPTED=$ENCRYPT
+FAST_MODE=$FAST_MODE
 DESKTOP=$INSTALL_DESKTOP
 SECUREBOOT_KEYS=$SECUREBOOT_KEYS
 SECUREBOOT_ENROLLED=$SECUREBOOT_ENROLLED

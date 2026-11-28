@@ -10,7 +10,8 @@ hl.config({
     general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
     decoration = { rounding = 0 },
     input = { kb_layout = "us", numlock_by_default = true },
-    misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
+    -- No wallpaper: the warm white behind the Ulmaria flower logo.
+    misc = { disable_hyprland_logo = true, disable_splash_rendering = true, background_color = "#f7f3ee" },
     -- Draw the pointer in software: with hardware cursors, older graphics chips (and the
     -- software-rendering fallback) hide the pointer until the mouse moves.
     cursor = { no_hardware_cursors = 1 },

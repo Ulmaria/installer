@@ -48,7 +48,43 @@ source "$INSTALLER_DIR/pins.env"
 
 STEP="Starting"
 TARGET_CMD=""
-progress() { STEP="${*:2}"; echo "::progress $1 ${*:2}"; }
+PROGRESS_STATE=/tmp/ulmaria-progress   # the current percentage and step, for download_monitor
+DOWNLOAD_STATE=/tmp/ulmaria-download   # "<total KiB> <cache size at start, KiB>" while pacstrap downloads
+rm -f "$PROGRESS_STATE" "$DOWNLOAD_STATE"
+progress() {
+  STEP="${*:2}"
+  printf '%s\n%s\n' "$1" "$STEP" > "$PROGRESS_STATE"
+  echo "::progress $1 $STEP"
+}
+# Without a terminal pacman reports no download sizes or speeds, so watch the new system's
+# package cache grow instead. Runs in the background for the whole install: while packages
+# are being downloaded, the status line shows how much and how fast.
+download_monitor() {
+  set +e; trap - ERR
+  local cache=$MNT/var/cache/pacman/pkg last="" now pct step total base got rate speed shown=0
+  while sleep 2; do
+    now=$(du -sk "$cache" 2>/dev/null | cut -f1)
+    [[ -n $now ]] || continue
+    if [[ -n $last ]] && (( now - last >= 100 )); then
+      { read -r pct; read -r step; } < "$PROGRESS_STATE" 2>/dev/null || { last=$now; continue; }
+      rate=$(( (now - last) / 2 ))
+      speed="$(( rate / 1024 )).$(( rate % 1024 * 10 / 1024 )) MB/s"
+      total=0 base=0
+      [[ -r $DOWNLOAD_STATE ]] && read -r total base < "$DOWNLOAD_STATE"
+      if (( total > 0 )); then
+        got=$(( now - base )); (( got > total )) && got=$total; (( got < 0 )) && got=0
+        echo "::progress $(( 10 + 10 * got / total )) Downloading packages: $(( got / 1024 )) of $(( total / 1024 )) MB, $speed"
+      else
+        echo "::progress $pct $step (downloading, $speed)"
+      fi
+      shown=1
+    elif (( shown )) && [[ ! -r $DOWNLOAD_STATE ]]; then
+      { read -r pct; read -r step; } < "$PROGRESS_STATE" 2>/dev/null && echo "::progress $pct $step"
+      shown=0
+    fi
+    last=$now
+  done
+}
 fail() { echo "::error $*"; exit 1; }
 # Name the step and the real command: for commands run in the new system $BASH_COMMAND
 # is only the arch-chroot wrapper line.
@@ -82,6 +118,7 @@ enable_services() {
 }
 
 cleanup() {
+  [[ -n ${MONITOR_PID:-} ]] && kill "$MONITOR_PID" 2>/dev/null
   rm -f "$MNT/etc/sudoers.d/99-installer" 2>/dev/null || true
   swapoff "$MNT/swap/swapfile" 2>/dev/null || true
   umount -R "$MNT" 2>/dev/null || true
@@ -243,22 +280,24 @@ for package in "${OPTIONAL_PACKAGES[@]}"; do
   fi
 done
 
-# pacstrap prints one line per package; turn its "(n/total)" counters into progress 10-35.
+download_monitor &
+MONITOR_PID=$!
+
+# pacstrap prints one line per package; turn its "(n/total)" counters into progress 20-35.
 # It copies the live system's keyring, which also works on Arch Linux ARM.
 # Mirrors sometimes stall; a retry reuses the packages already downloaded.
 for attempt in 1 2 3; do
-  # Without a terminal pacman prints "Packages (N) ...", one "<pkg> downloading..." line per
-  # download, then "(i/N) installing <pkg>": downloads move 10-20%, installing 20-35%.
+  # Without a terminal pacman prints "Total Download Size:  N MiB", then "(i/N) installing
+  # <pkg>": downloads move 10-20% (reported by download_monitor), installing 20-35%.
   if pacstrap "$MNT" "${PACKAGES[@]}" 2>&1 | {
-    total=0 got=0
     while IFS= read -r line; do
       echo "$line"
-      if [[ $line =~ ^Packages\ \(([0-9]+)\) ]]; then
-        total=${BASH_REMATCH[1]}
-      elif [[ $line == *" downloading..." && $total -gt 0 ]]; then
-        got=$((got + 1))
-        progress $((10 + 10 * (got < total ? got : total) / total)) "Downloading packages ($got of $total)"
+      if [[ $line =~ ^Total\ Download\ Size:\ +([0-9]+)(\.[0-9]+)?\ (KiB|MiB|GiB) ]]; then
+        case ${BASH_REMATCH[3]} in KiB) unit=1 ;; MiB) unit=1024 ;; *) unit=1048576 ;; esac
+        echo "$(( BASH_REMATCH[1] * unit )) $(du -sk "$MNT/var/cache/pacman/pkg" 2>/dev/null | cut -f1)" > "$DOWNLOAD_STATE"
+        progress 10 "Downloading packages"
       elif [[ $line =~ ^\(\ *([0-9]+)/([0-9]+)\)\ installing ]]; then
+        rm -f "$DOWNLOAD_STATE"
         progress $((20 + 15 * BASH_REMATCH[1] / BASH_REMATCH[2])) "Installing the base system"
       fi
     done
@@ -266,6 +305,7 @@ for attempt in 1 2 3; do
     break
   fi
   [[ $attempt -eq 3 ]] && fail "Installing the base system failed. Check the internet connection and see the log."
+  rm -f "$DOWNLOAD_STATE"
   progress 10 "Download interrupted, retrying ($attempt of 3)"
   sleep 5
 done
@@ -332,6 +372,8 @@ progress 38 "Applying security and privacy settings"
 # Firewall, kernel hardening, network privacy, encrypted DNS, update checks: the files
 # under system/ go onto the new system as they are. See system/usr/share/doc/ulmaria/SECURITY.md.
 cp -rT --preserve=mode "$INSTALLER_DIR/system" "$MNT"
+# The ISO build does not keep file modes, so set the executable ones here.
+chmod 755 "$MNT"/usr/local/bin/ulmaria-*
 install -Dm644 "$INSTALLER_DIR/pins.env" "$MNT/etc/ulmaria/pins.env"
 
 # Bluetooth stays installed, but the radio is off until you switch it on.

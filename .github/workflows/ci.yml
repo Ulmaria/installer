@@ -11,7 +11,7 @@ name: Tests
 #     repeated until pins.env changes
 #   - after a fix, "Re-run failed jobs" (or `gh run rerun <id> --failed`) repeats only what failed
 #
-# The ISO is built on `main` and when started by hand; tick "release" to publish it.
+# The ISO is built only when the workflow is started by hand; tick "release" to publish it.
 on:
   push:
   workflow_dispatch:
@@ -190,7 +190,7 @@ jobs:
 
   iso:
     name: Build the ISO
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch'
     needs: desktop-packages
     runs-on: ubuntu-latest
     timeout-minutes: 90

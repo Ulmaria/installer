@@ -40,6 +40,14 @@ sudo
 ttf-dejavu
 EOF
 
+# Never unpack what the live session does not use: man pages, Hyprland's default wallpapers
+# (the session shows a plain colour), and firmware for NVIDIA and AMD graphics cards (the
+# installer's pages also draw without it, more slowly; Wi-Fi firmware stays). Skipping them
+# here means they are neither installed nor compressed.
+sed -i '/^\[options\]/a NoExtract = usr/share/man/* usr/share/hypr/wall*.png usr/lib/firmware/nvidia/* usr/lib/firmware/amdgpu/* usr/lib/firmware/radeon/*' \
+  "$PROFILE/pacman.conf"
+grep -q '^NoExtract = usr/share/man' "$PROFILE/pacman.conf"
+
 # ---------------------------------------------------------------- identity
 sed -i \
   -e 's/^iso_name=.*/iso_name="ulmaria"/' \

@@ -81,7 +81,7 @@ done
     grub efibootmgr git rsync python >/dev/null && echo "helper tools installed"'
 
 # ---- the installer, laid out as on the ISO
-PAYLOAD=(-C "$INSTALLER" app engine live sddm system pins.env)
+PAYLOAD=(-C "$INSTALLER" app engine live sddm system pins.env pins-agents.env)
 if [[ $DESKTOP == 1 && -f $INSTALLER/iso-x86_64/desktop-packages/DOTS_COMMIT ]]; then
   PAYLOAD+=(-C "$INSTALLER/iso-x86_64" desktop-packages)
 fi
@@ -100,6 +100,7 @@ TIMEZONE=UTC
 INSTALL_DESKTOP=$DESKTOP
 INSTALL_YAY=1
 INSTALL_BLACKARCH=0
+INSTALL_LEGACY_AGENTS=${LEGACY_AGENTS:-0}
 ENCRYPT=$ENCRYPT
 EXTRA_KERNEL_PARAMS='console=tty0 console=ttyS0,115200'
 EOT

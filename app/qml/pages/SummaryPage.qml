@@ -18,7 +18,7 @@ Page {
         { icon: "encrypted", label: "Encryption", value: Store.encrypt ? "On, unlocked with your account password" : "Off" },
         { icon: "person", label: "Account", value: (Store.fullName ? Store.fullName + " · " : "") + Store.username },
         { icon: "computer", label: "Computer name", value: Store.hostname },
-        { icon: "widgets", label: "Extras", value: ["Hyprland + end4-pC"].concat(Store.fastMode ? ["fast mode"] : [], Store.yay ? ["yay"] : [], Store.blackarch ? ["BlackArch"] : []).join(", ") },
+        { icon: "widgets", label: "Extras", value: ["Hyprland + end4-pC"].concat(Store.fastMode ? ["fast mode"] : [], Store.legacyAgents ? ["AI coding agents"] : [], Store.yay ? ["yay"] : [], Store.blackarch ? ["BlackArch"] : []).join(", ") },
         { icon: "memory", label: "System", value: backend.arch + " · " + backend.firmware + " · GRUB · "
                                                        + (backend.arch === "x86_64" ? "linux-lts" : "linux-aarch64 (ARM test build)") },
     ]

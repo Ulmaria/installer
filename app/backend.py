@@ -255,6 +255,19 @@ class Backend(QObject):
         self.progressChanged.emit()
 
     @Property(bool, constant=True)
+    def oldCpu(self):
+        """True on an x86_64 processor without SSE4.2 (but with CMPXCHG16B): the official builds
+        of Bun-based tools can't run on it, the legacy-cpu-agents builds can."""
+        if platform.machine() != "x86_64":
+            return False
+        try:
+            with open("/proc/cpuinfo") as f:
+                flags = next((line for line in f if line.startswith("flags")), "").split()
+        except OSError:
+            return False
+        return bool(flags) and "sse4_2" not in flags and "cx16" in flags
+
+    @Property(bool, constant=True)
     def lowPower(self):
         """True on a PC with under 6 GB of memory: fast mode is then suggested."""
         try:
@@ -281,6 +294,7 @@ class Backend(QObject):
             "INSTALL_DESKTOP": "1",
             "ENCRYPT": "1" if settings.get("encrypt", True) else "0",
             "FAST_MODE": "1" if settings.get("fastMode", False) else "0",
+            "INSTALL_LEGACY_AGENTS": "1" if settings.get("legacyAgents", False) else "0",
             "INSTALL_YAY": "1" if settings.get("yay", True) else "0",
             "INSTALL_BLACKARCH": "1" if settings.get("blackarch", False) else "0",
         }

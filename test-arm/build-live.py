@@ -44,7 +44,7 @@ def patch_steps():
 
 def make_payload():
     with tarfile.open(PAYLOAD, "w") as tar:
-        for part in ("app", "engine", "live", "sddm", "system", "pins.env"):
+        for part in ("app", "engine", "live", "sddm", "system", "pins.env", "pins-agents.env"):
             tar.add(ROOT / part, arcname=part,
                     filter=lambda t: None if "__pycache__" in t.name or t.name.endswith(".pyc") else t)
 

@@ -106,7 +106,7 @@ install -Dm644 "$INSTALLER/live/bash_profile" "$AIROOT/home/live/.bash_profile"
 # ---------------------------------------------------------------- installer
 mkdir -p "$AIROOT/opt/ulmaria-installer"
 cp -r "$INSTALLER/app" "$INSTALLER/engine" "$INSTALLER/live" "$INSTALLER/sddm" "$INSTALLER/system" \
-  "$INSTALLER/pins.env" "$AIROOT/opt/ulmaria-installer/"
+  "$INSTALLER/pins.env" "$INSTALLER/pins-agents.env" "$AIROOT/opt/ulmaria-installer/"
 find "$AIROOT/opt/ulmaria-installer" -name __pycache__ -prune -exec rm -rf {} +
 # Prebuilt desktop packages (build-desktop-packages.sh), so installs don't compile anything.
 if [[ -f desktop-packages/DOTS_COMMIT ]]; then

@@ -27,6 +27,9 @@ FULLNAME=${FULLNAME:-}
 INSTALL_DESKTOP=${INSTALL_DESKTOP:-1}
 INSTALL_YAY=${INSTALL_YAY:-1}
 INSTALL_BLACKARCH=${INSTALL_BLACKARCH:-0}
+# 1: opencode, Cline and Bun rebuilt for processors without SSE4.2 (Core 2, Pentium Dual-Core,
+# Athlon 64...), on which the official builds stop with "Illegal instruction".
+INSTALL_LEGACY_AGENTS=${INSTALL_LEGACY_AGENTS:-0}
 ENCRYPT=${ENCRYPT:-1}
 FAST_MODE=${FAST_MODE:-0}   # 1: no desktop effects, no memory wipe on free (for slow PCs)
 DISK_PASSPHRASE=${DISK_PASSPHRASE:-$PASSWORD}
@@ -45,7 +48,11 @@ DESKTOP_SHELL=https://github.com/pctrade/end4-pC.git
 # The exact versions of everything fetched from outside Arch's signed repositories.
 # shellcheck source=../pins.env
 source "$INSTALLER_DIR/pins.env"
+# shellcheck source=../pins-agents.env
+source "$INSTALLER_DIR/pins-agents.env"
 : "${DOTS_COMMIT:?}" "${SHELL_COMMIT:?}" "${YAY_BIN_COMMIT:?}" "${BLACKARCH_STRAP_SHA256:?}"
+: "${LEGACY_BUN_TAG:?}" "${LEGACY_BUN_SHA256:?}" "${LEGACY_OPENCODE_TAG:?}" "${LEGACY_OPENCODE_SHA256:?}"
+: "${LEGACY_CLINE_TAG:?}" "${LEGACY_CLINE_SHA256:?}"
 
 STEP="Starting"
 TARGET_CMD=""
@@ -395,6 +402,7 @@ cp -rT --preserve=mode "$INSTALLER_DIR/system" "$MNT"
 # The ISO build does not keep file modes, so set the executable ones here.
 chmod 755 "$MNT"/usr/local/bin/ulmaria-*
 install -Dm644 "$INSTALLER_DIR/pins.env" "$MNT/etc/ulmaria/pins.env"
+install -Dm644 "$INSTALLER_DIR/pins-agents.env" "$MNT/etc/ulmaria/pins-agents.env"
 
 # Bluetooth stays installed, but the radio is off until you switch it on.
 if [[ -f $MNT/etc/bluetooth/main.conf ]]; then
@@ -728,6 +736,43 @@ EOF
 fi
 
 #####################################################################################
+if [[ $INSTALL_LEGACY_AGENTS == 1 && $ARCH == x86_64 ]]; then
+  progress 95 "Installing the AI coding agents for older processors"
+  # Pinned release files of github.com/Ulmaria/legacy-cpu-agents, each checked against the
+  # checksum in pins-agents.env. They go to /opt/legacy-cpu-agents with commands in /usr/local/bin.
+  AGENTS=$MNT/opt/legacy-cpu-agents
+  AGENTS_TMP=$(mktemp -d)
+  fetch_agent() {   # <release tag> <file> <sha256>
+    curl -fsSL --retry 3 -o "$AGENTS_TMP/$2" \
+      "https://github.com/Ulmaria/legacy-cpu-agents/releases/download/$1/$2"
+    echo "$3  $AGENTS_TMP/$2" | sha256sum -c --quiet -
+  }
+  # All three at the same time.
+  fetch_agent "$LEGACY_BUN_TAG" bun-linux-x64-legacy.tgz "$LEGACY_BUN_SHA256" & bun_pid=$!
+  fetch_agent "$LEGACY_OPENCODE_TAG" opencode-linux-x64-legacy.tar.gz "$LEGACY_OPENCODE_SHA256" & opencode_pid=$!
+  fetch_agent "$LEGACY_CLINE_TAG" cline-linux-x64-legacy.tar.gz "$LEGACY_CLINE_SHA256" & cline_pid=$!
+  agents_ok=1
+  for pid in "$bun_pid" "$opencode_pid" "$cline_pid"; do wait "$pid" || agents_ok=0; done
+  [[ $agents_ok == 1 ]] ||
+    fail "An AI coding agent could not be downloaded, or does not match its checksum in pins-agents.env."
+  rm -rf "$AGENTS"
+  mkdir -p "$AGENTS/bin" "$MNT/usr/local/bin"
+  tar -xzf "$AGENTS_TMP/bun-linux-x64-legacy.tgz" -C "$AGENTS_TMP"
+  install -m755 "$AGENTS_TMP/package/bin/bun" "$AGENTS/bin/bun"
+  tar -xzf "$AGENTS_TMP/opencode-linux-x64-legacy.tar.gz" -C "$AGENTS_TMP"
+  install -m755 "$AGENTS_TMP/opencode" "$AGENTS/bin/opencode"
+  tar -xzf "$AGENTS_TMP/cline-linux-x64-legacy.tar.gz" -C "$AGENTS" --no-same-owner
+  chmod -R go-w "$AGENTS"
+  ln -sf /opt/legacy-cpu-agents/bin/bun "$MNT/usr/local/bin/bun"
+  ln -sf /opt/legacy-cpu-agents/bin/bun "$MNT/usr/local/bin/bunx"
+  ln -sf /opt/legacy-cpu-agents/bin/opencode "$MNT/usr/local/bin/opencode"
+  ln -sf /opt/legacy-cpu-agents/cli-linux-x64/bin/cline "$MNT/usr/local/bin/cline"
+  # opencode's self-update would fetch the official build, which cannot run on these
+  # processors (Cline's is switched off in this build).
+  echo 'OPENCODE_DISABLE_AUTOUPDATE=1' >> "$MNT/etc/environment"
+  rm -rf "$AGENTS_TMP"
+fi
+
 progress 96 "Finishing up"
 in_target xdg-user-dirs-update 2>/dev/null || true
 
@@ -765,6 +810,7 @@ ARCH=$ARCH
 FIRMWARE=$FIRMWARE
 ENCRYPTED=$ENCRYPT
 FAST_MODE=$FAST_MODE
+LEGACY_AGENTS=$([[ -x $MNT/opt/legacy-cpu-agents/bin/opencode ]] && echo 1 || echo 0)
 DESKTOP=$INSTALL_DESKTOP
 SECUREBOOT_KEYS=$SECUREBOOT_KEYS
 SECUREBOOT_ENROLLED=$SECUREBOOT_ENROLLED

@@ -9,6 +9,7 @@ Page {
     Component.onCompleted: if (!Store.fastModeSuggested) {
         Store.fastModeSuggested = true
         Store.fastMode = backend.lowPower
+        Store.legacyAgents = backend.oldCpu
     }
 
     Column {
@@ -31,6 +32,15 @@ Page {
             description: "For older or slower PCs: no animations, blur or shadows, and memory is not wiped a second time when freed (slightly less private)."
             checked: Store.fastMode
             onToggled: (on) => Store.fastMode = on
+        }
+        ToggleCard {
+            width: parent.width
+            visible: backend.oldCpu
+            icon: "smart_toy"
+            title: "AI coding agents for this processor"
+            description: "opencode, Cline and Bun, rebuilt to run on older processors like this one, where the official versions stop with \"Illegal instruction\"."
+            checked: Store.legacyAgents
+            onToggled: (on) => Store.legacyAgents = on
         }
         ToggleCard {
             width: parent.width

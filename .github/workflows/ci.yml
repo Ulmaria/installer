@@ -52,10 +52,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           source pins.env
+          source pins-agents.env
           for commit in "$DOTS_COMMIT" "$SHELL_COMMIT" "$YAY_BIN_COMMIT"; do
             [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id: $commit"; exit 1; }
           done
           [[ $BLACKARCH_STRAP_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          for sum in "$LEGACY_BUN_SHA256" "$LEGACY_OPENCODE_SHA256" "$LEGACY_CLINE_SHA256"; do
+            [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "not a sha256: $sum"; exit 1; }
+          done
+          [[ -n $LEGACY_BUN_TAG && -n $LEGACY_OPENCODE_TAG && -n $LEGACY_CLINE_TAG ]]
       - name: Desktop privacy patches still apply to the pinned shell
         if: ${{ !cancelled() }}
         run: |
@@ -136,6 +141,9 @@ jobs:
       # The encrypted UEFI install gets a TPM chip (Secure Boot must end up enforcing); the
       # other UEFI install has none (the keys must then not be enrolled, and it must still start).
       TPM: ${{ matrix.encrypt }}
+      # One install also gets the AI coding agents built for older processors, which
+      # ulmaria-check then starts.
+      LEGACY_AGENTS: ${{ matrix.firmware == 'bios' && matrix.encrypt == 1 && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up QEMU with KVM

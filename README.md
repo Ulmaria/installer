@@ -143,6 +143,14 @@ for NVIDIA and AMD graphics cards (the installer's pages still draw without it, 
 Wi-Fi firmware is included. This only concerns the USB installer; the installed system gets the
 full firmware. While it downloads packages, the installer shows the amount and the speed.
 
+## AI coding agents on older processors
+
+On a processor without SSE4.2 (Core 2, Pentium Dual-Core, Athlon 64...) the official builds of
+opencode, Cline and Bun stop with "Illegal instruction". On such a PC the Extras page offers the
+builds from [Ulmaria/legacy-cpu-agents](https://github.com/Ulmaria/legacy-cpu-agents) instead.
+They are installed to `/opt/legacy-cpu-agents` with the commands `opencode`, `cline` and `bun`.
+The releases used and their checksums are in `pins-agents.env`.
+
 ## Release an ISO
 
 The ISO is not built on pushes (the build is slow); the workflow builds it only when started by

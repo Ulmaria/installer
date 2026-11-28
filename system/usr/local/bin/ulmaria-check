@@ -8,7 +8,7 @@
 # on a freshly installed system.
 [[ $EUID -eq 0 ]] || { echo "Run as root: sudo ulmaria-check"; exit 2; }
 
-ARCH=$(uname -m) FIRMWARE=bios ENCRYPTED=0 FAST_MODE=0 DESKTOP=0 SECUREBOOT_KEYS=0 SECUREBOOT_ENROLLED=0
+ARCH=$(uname -m) FIRMWARE=bios ENCRYPTED=0 FAST_MODE=0 LEGACY_AGENTS=0 DESKTOP=0 SECUREBOOT_KEYS=0 SECUREBOOT_ENROLLED=0
 # shellcheck source=/dev/null
 [[ -r /etc/ulmaria/install.conf ]] && source /etc/ulmaria/install.conf
 
@@ -202,6 +202,16 @@ else
   warn "zram-generator is not installed: no compressed swap in memory"
 fi
 check "the out-of-memory guard (systemd-oomd) is running" systemctl is-active systemd-oomd.service
+if [[ $LEGACY_AGENTS == 1 ]]; then
+  # The builds for older processors: each must start here without "Illegal instruction".
+  agents_home=$(mktemp -d)
+  for agent in bun opencode cline; do
+    check "$agent (build for older processors) starts" \
+      env HOME="$agents_home" OPENCODE_DISABLE_AUTOUPDATE=1 CLINE_NO_AUTO_UPDATE=1 "/usr/local/bin/$agent" --version
+  done
+  rm -rf "$agents_home"
+  check "opencode does not update itself to the official build" grep -qx 'OPENCODE_DISABLE_AUTOUPDATE=1' /etc/environment
+fi
 failed_units=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
 if [[ -z ${failed_units// } ]]; then pass "no system service has failed"; else fail "failed services: $failed_units"; fi
 

@@ -138,10 +138,15 @@ sha256sum -c SHA256SUMS                      # the ISO matches the signed checks
 The ISO boots on BIOS and UEFI PCs (Arch's releng profile), logs in to Hyprland and opens the
 installer. Old BIOS PCs get GRUB in BIOS mode; UEFI PCs get GRUB in UEFI mode.
 
+To keep the live image small it leaves out man pages, Hyprland's wallpapers, and the firmware
+for NVIDIA and AMD graphics cards (the installer's pages still draw without it, more slowly).
+Wi-Fi firmware is included. This only concerns the USB installer; the installed system gets the
+full firmware. While it downloads packages, the installer shows the amount and the speed.
+
 ## Release an ISO
 
-The workflow builds the ISO on every push to `main` (without publishing it). To publish one as
-a pre-release, start the workflow by hand with "release" ticked:
+The ISO is not built on pushes (the build is slow); the workflow builds it only when started by
+hand. To build one and publish it as a pre-release, start it with "release" ticked:
 
 ```bash
 gh workflow run ci.yml --ref main -f release=true
